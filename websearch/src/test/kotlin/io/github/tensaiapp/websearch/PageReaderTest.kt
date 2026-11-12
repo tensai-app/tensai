@@ -226,4 +226,94 @@ class PageReaderTest {
         val fetcher = FakeFetcher(redirect("https://other.example/b"), HttpResponse(200, fixture("article.html"), html))
         assertEquals("https://other.example/b", read(PageReader(fetcher, publicGuard, httpsOnly = true)).url)
     }
+
+    // TEN-183: the part of a page that holds the fact.
+
+    private val wiki = "https://en.wikipedia.org/wiki/Moons_of_Saturn"
+
+    private fun readWiki(url: String = wiki, focus: String? = null, max: Int = 1_700, fetcher: FakeFetcher = FakeFetcher(HttpResponse(200, fixture("wikipedia-saturn.html"), html))) =
+        runBlocking { PageReader(fetcher, publicGuard).read(url, max, focus) }
+
+    @Test fun wikipediaChromeIsLeftOutAndTheArticleKept() {
+        val page = readWiki(max = 20_000)
+
+        assertTrue(page.text, page.text.startsWith("Moons of Saturn - Wikipedia\n\nMoons of Saturn\n\nPlanet Saturn\n\nLargest moon Titan\n\nThe moons of Saturn are numerous"))
+        for (chrome in listOf(
+            "Jump to content", "Main menu", "Search Wikipedia", "47 languages", "Deutsch", "View history", "Talk",
+            "From Wikipedia", "[edit]", "edit", "Contents", "[1]", "^", "navbox", "Categories", "last edited", "cookies",
+        )) {
+            assertFalse("leaked: $chrome", page.text.contains(chrome))
+        }
+        // Headings stay, as their own paragraphs.
+        assertTrue(page.text.contains("\n\nCount\n\nIn March 2025"))
+    }
+
+    @Test fun withoutFocusTheHeadIsKeptAndTheDeepFactIsCut() {
+        val page = readWiki()
+
+        assertTrue(page.text.length <= 1_700)
+        assertTrue(page.truncated)
+        assertTrue(page.text.contains("The moons of Saturn are numerous"))
+        assertFalse(page.text.contains("274"))
+    }
+
+    @Test fun aFocusReturnsThePassagesThatMatchItInPageOrderWithTheTitle() {
+        val page = readWiki(focus = "how many moons recognized in 2025")
+
+        assertTrue(page.text, page.text.length <= 1_700)
+        assertTrue(page.truncated)
+        assertTrue(page.text.startsWith("Moons of Saturn - Wikipedia\n\n"))
+        assertTrue(page.text, page.text.contains("bringing the planet's official total to 274 moons"))
+        // Page order: what is kept from the head comes before the fact, a gap is marked.
+        assertTrue(page.text.indexOf("The moons of Saturn are numerous") in 0 until page.text.indexOf("274"))
+        assertTrue(page.text.contains("\n\n…\n\n"))
+    }
+
+    @Test fun aVagueOrEmptyFocusFallsBackToTheHead() {
+        val head = readWiki().text
+        for (focus in listOf("", "   ", "the", "please tell me about it")) {
+            assertEquals("focus '$focus'", head, readWiki(focus = focus).text)
+        }
+    }
+
+    @Test fun focusTermsMatchCaseAccentsPluralsAndGroupedNumbers() {
+        assertEquals(setOf("moon", "2025", "recognized", "titan"), PageFocus.terms("The MOONS recognized in 2025, and Títan?"))
+        assertTrue(PageFocus.terms("total 274 moons, 1,006 km").containsAll(setOf("274", "1006", "km")))
+    }
+
+    @Test fun aFragmentStartsAtItsSection() {
+        val fetcher = FakeFetcher(HttpResponse(200, fixture("wikipedia-saturn.html"), html))
+        val page = readWiki("$wiki#Count", fetcher = fetcher)
+
+        assertEquals("Count", page.section)
+        assertTrue(page.text, page.text.startsWith("Moons of Saturn - Wikipedia\n\nCount\n\nIn March 2025"))
+        // The fragment is never sent.
+        assertEquals(wiki, fetcher.requests.single().url)
+    }
+
+    @Test fun aFragmentMatchesAHeadingByItsTextToo() {
+        assertEquals("Count", readWiki("$wiki#count").section)
+        assertEquals("Orbits", readWiki("$wiki#orbits").section)
+    }
+
+    @Test fun aFragmentWithNoSectionReadsThePageAsWithoutIt() {
+        val page = readWiki("$wiki#Results")
+
+        assertEquals(null, page.section)
+        assertEquals(readWiki().text, page.text)
+    }
+
+    @Test fun aSelectionThatFillsTheRoomStillHoldsThePassageOnceTheTitleIsInFront() {
+        val early = "Moons are many here, " + "and this line goes on about them for a while ".repeat(2).trim() + "."
+        val fact = "Saturn has 274 moons recognized in 2025."
+        val filler = "Nothing to see in this paragraph at all, it only takes room. ".repeat(6).trim()
+        val page = "<html><head><title>Saturn facts</title></head><body><h1>Saturn facts</h1><p>$early</p><p>$filler</p><p>$fact</p></body></html>"
+        // Exactly what the two passages take with their gap: the title in front would push the fact out.
+        val max = early.length + "\n\n…\n\n".length + fact.length
+
+        val read = runBlocking { PageReader(FakeFetcher(HttpResponse(200, page, html)), publicGuard).read("https://example.com/s", max, "moons recognized 2025") }
+
+        assertTrue(read.text, read.text.length <= max)
+        assertTrue(read.text, read.text.contains(fact))
+    }
 }

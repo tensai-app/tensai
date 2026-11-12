@@ -16,12 +16,16 @@ interface SearchProvider {
     suspend fun search(query: String, limit: Int): List<SearchResult>
 }
 
-/** Readable text of a page, see [PageReader]. */
+/**
+ * Readable text of a page, see [PageReader]. [section] is the heading the text starts at, the one the URL's fragment
+ * named, `null` for the top of the page.
+ */
 data class PageContent(
     val url: String,
     val title: String,
     val text: String,
     val truncated: Boolean,
+    val section: String? = null,
 )
 
 /** Typed failures, so the caller can pick a fallback or tell the user something precise. */

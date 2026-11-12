@@ -5,6 +5,8 @@ import io.github.tensaiapp.websearch.PageReader
 import io.github.tensaiapp.websearch.SearchError
 import io.github.tensaiapp.websearch.SearchResult
 import java.net.URI
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -25,6 +27,9 @@ object WebToolLimits {
 
     /** Page text kept by `web_fetch`, the rest of [ResultChars] being the URL header and the cut notice. */
     const val PageChars = 1_700
+
+    /** A section name in the `web_fetch` header. A longer header takes its room from the page text, see [ResultChars]. */
+    const val SectionChars = 100
 
     /** Cuts [text] to [max] characters with an ellipsis, on a word boundary when one is close, never inside a surrogate pair. */
     fun clip(text: String, max: Int): String {
@@ -134,14 +139,19 @@ class WebSearchTool(
  * Asks first unless the conversation vouches for the URL ([ConversationTrust.vouchesFor]): a link the user wrote or
  * `web_search` returned, in any turn, is read at once, any other is one the model built, and its path or query could carry what a tool read on
  * the phone (the clipboard, a contact) to a host of an injection's choosing. The card shows the whole URL.
+ *
+ * What it returns of the page (TEN-183): the section a `#fragment` names, the passages that match `focus`, or the head,
+ * see [PageReader]. A second read of the same page in a turn ([TurnReads]), same section and same focus, is answered
+ * with [AlreadyRead] rather than the same text: a fragment that names no section is the page without it.
  */
 class WebFetchTool(
     private val reader: PageReader,
     private val maxChars: Int = WebToolLimits.PageChars,
 ) : Tool {
     override val name = "web_fetch"
-    override val description = "Reads one web page, given its full https URL."
-    override val parametersSchema = """{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"""
+    override val description = "Reads one page at its https URL; focus says what to look for. Name the page you used."
+    override val parametersSchema =
+        """{"type":"object","properties":{"url":{"type":"string"},"focus":{"type":"string","description":"a few words: what to find"}},"required":["url"]}"""
     override val tier = ToolTier.Network
     override val returnsUntrustedContent = true
 
@@ -161,11 +171,32 @@ class WebFetchTool(
         val upgraded = given.startsWith("http://", ignoreCase = true)
         val url = if (upgraded) "https://" + given.substring("http://".length) else given
         val startHost = hostOf(url)
+        val focus = args.stringArg("focus")?.replace(Regex("\\s+"), " ")?.trim()?.ifEmpty { null }
+        val reads = currentCoroutineContext()[TurnReads]
+        val fragment = runCatching { URI(url).fragment }.getOrNull()?.takeIf { it.isNotBlank() }
+        // The page as FetchUrls compares it (no fragment, host case aside), the section read, the focus.
+        fun readKey(section: String?) = "${FetchUrls.key(url) ?: url}#${section.orEmpty()}|${focus?.lowercase().orEmpty()}"
+        if (reads != null && readKey(fragment) in reads) return ToolResult.ok(AlreadyRead)
         return try {
-            val page = reader.read(url, maxChars)
+            val page = reader.read(url, maxChars, focus)
+            if (reads != null) {
+                // A read the turn gave up on (a timeout, Stop) may still finish here: the model never saw it.
+                currentCoroutineContext().ensureActive()
+                val fresh = reads.add(readKey(fragment.takeIf { page.section != null }))
+                reads.add(readKey(fragment))
+                if (!fresh) return ToolResult.ok(AlreadyRead, destination = hostOf(page.url) ?: startHost)
+            }
+            val header = buildString {
+                append("url: ").append(WebToolLimits.clip(page.url, WebToolLimits.UrlChars))
+                page.section?.let { append("\nsection: ").append(WebToolLimits.clip(it, WebToolLimits.SectionChars)) }
+                append("\n\n")
+            }
+            // A long URL or section takes its room from the text, so the whole result stays under ResultChars.
+            val room = WebToolLimits.ResultChars - header.length - PageCut.length
+            val cut = page.text.length > room
             val body = buildString {
-                append("url: ").append(page.url).append("\n\n").append(page.text)
-                if (page.truncated) append("\n[page cut]")
+                append(header).append(if (cut) cutText(page.text, room) else page.text)
+                if (page.truncated || cut) append(PageCut)
             }
             // The page may have moved: the host that answered is the one the request ended at.
             ToolResult.ok(body, destination = hostOf(page.url) ?: startHost)
@@ -193,6 +224,20 @@ class WebFetchTool(
         }
         val host = parsed ?: url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringAfterLast('@').substringBefore(':')
         return host.removePrefix("www.").ifEmpty { null }
+    }
+
+    /** [text] cut to [max] characters with an ellipsis, line breaks kept, never inside a surrogate pair. */
+    private fun cutText(text: String, max: Int): String {
+        var end = max - 1
+        if (end > 0 && Character.isHighSurrogate(text[end - 1])) end--
+        return text.take(end).trimEnd() + "…"
+    }
+
+    companion object {
+        /** What a second read of a page in the turn gets. */
+        const val AlreadyRead = "already read this page in this turn: use what it returned, or read another result."
+
+        private const val PageCut = "\n[page cut]"
     }
 }
 

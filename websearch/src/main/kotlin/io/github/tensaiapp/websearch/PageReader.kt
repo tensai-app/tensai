@@ -10,8 +10,13 @@ import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
 
 /**
- * Fetches a page and reduces it to readable text: no scripts, menus or footers, `article` or
- * `main` preferred, paragraph breaks kept, whitespace collapsed, title first.
+ * Fetches a page and reduces it to readable text: no scripts, menus, footers or cookie banners, the main content
+ * preferred (a wiki's article body, then `article`, then `main`) without its edit links, reference marks, table of
+ * contents or navigation boxes, paragraph breaks kept, whitespace collapsed, title first.
+ *
+ * What fits the budget (TEN-183): a URL's `#fragment` that names a heading, by its id or its text, starts the text at
+ * that section (the fragment is never sent); a `focus` keeps the passages that match it, see [PageFocus]. Without
+ * either, the head of the page.
  *
  * Redirects are followed here, not by the [HttpFetcher]: every hop goes through [UrlGuard]
  * before it is requested, up to [MAX_REDIRECTS]. Anti-bot walls raise [SearchError.Blocked],
@@ -28,9 +33,11 @@ class PageReader(
     private val httpsOnly: Boolean = false,
 ) {
 
-    suspend fun read(url: String, maxChars: Int): PageContent {
+    /** [url] as readable text in at most [maxChars], the passages that match [focus] when there is one. */
+    suspend fun read(url: String, maxChars: Int, focus: String? = null): PageContent {
         require(maxChars > 0) { "maxChars must be positive" }
-        val (response, finalUrl) = fetch(url)
+        val fragment = runCatching { URI(url.trim()).fragment }.getOrNull()?.takeIf { it.isNotBlank() }
+        val (response, finalUrl) = fetch(url.substringBefore('#'))
         val head = response.body.take(BOT_SCAN_CHARS).lowercase()
         if (!response.isSuccess) {
             if (isBotWall(response, head, strict = false)) {
@@ -53,21 +60,58 @@ class PageReader(
         if (type == "text/plain") {
             val text = normalize(response.body)
             if (text.isEmpty()) throw SearchError.Unsupported("page has no readable text")
-            return truncate(finalUrl, "", text, maxChars, response.truncated)
+            return fit(finalUrl, "", text, maxChars, response.truncated, focus, section = null)
         }
 
         // Charset: Content-Type header, then <meta>, then UTF-8 (jsoup order when given null).
         val doc = Jsoup.parse(ByteArrayInputStream(response.bytes), response.headerCharset?.name(), finalUrl)
         val title = doc.title().trim()
         doc.select("script, style, noscript, template, nav, footer, aside, form, iframe, svg").remove()
+        doc.select(CHROME).remove()
+        // A cookie or consent banner, by its name: never the page itself, which holds far more text.
+        doc.select(BANNERS).filter { it !== doc.body() && it.text().length < BANNER_MAX_CHARS }.forEach { it.remove() }
         // A header inside an article is its title block, only page-level headers are chrome.
         doc.select("header").filter { it.closest("article") == null }.forEach { it.remove() }
-        val root = listOf("article", "main")
-            .firstNotNullOfOrNull { tag -> doc.selectFirst(tag)?.takeIf { it.text().isNotBlank() } }
+        // A wiki article's body leaves out the title bar, the tabs and the language list `main` holds.
+        val root = doc.select(".mw-parser-output").maxByOrNull { it.text().length }?.takeIf { it.text().isNotBlank() }
+            ?: listOf("article", "main").firstNotNullOfOrNull { tag -> doc.selectFirst(tag)?.takeIf { it.text().isNotBlank() } }
             ?: doc.body()
+        root?.select(CONTENT_CHROME)?.remove()
+        val section = fragment?.let { root?.let { r -> sectionOf(r, it) } }
         val body = root?.let(::extractText).orEmpty()
         if (body.isBlank() && title.isEmpty()) throw SearchError.Unsupported("page has no readable text")
-        return truncate(finalUrl, title, body, maxChars, response.truncated)
+        return fit(finalUrl, title, body, maxChars, response.truncated, focus, section)
+    }
+
+    /**
+     * The heading [fragment] names under [root]: the one with that id (or holding an element with it, as older wiki
+     * markup does), else the one whose text it spells, `_` for a space and case aside. `null` for none.
+     */
+    private fun sectionOf(root: Element, fragment: String): String? {
+        val headings = root.select("h1, h2, h3, h4, h5, h6")
+        val byId = root.getElementById(fragment)?.let { target -> if (target.tagName() in HEADINGS) target else target.closest("h1, h2, h3, h4, h5, h6") }
+        val spelled = fragment.replace('_', ' ').trim()
+        val heading = byId ?: headings.firstOrNull { it.text().trim().equals(spelled, ignoreCase = true) }
+        return heading?.text()?.let { normalize(it) }?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * The page's text held to [maxChars]: from [section] when it heads one of the body's paragraphs, then the passages
+     * that match [focus] ([PageFocus]) or else the head. [section] is `null` in the result when no paragraph is it.
+     */
+    private fun fit(url: String, title: String, body: String, maxChars: Int, cut: Boolean, focus: String?, section: String?): PageContent {
+        val paragraphs = body.split("\n\n")
+        val start = section?.let { heading -> paragraphs.indexOfFirst { it == heading }.takeIf { it >= 0 } }
+        val from = if (start != null) paragraphs.drop(start).joinToString("\n\n") else body
+        val titled = if (title.isEmpty() || from.startsWith(title)) 0 else title.length + 2
+        // The passages picked rarely start with the title, which then goes in front of them: its room is kept.
+        val room = maxChars - if (title.isEmpty()) 0 else title.length + 2
+        if (from.length + titled > maxChars && room > 0) {
+            PageFocus.select(from, room, focus)?.let { picked ->
+                return truncate(url, title, picked, maxChars, cut = true).copy(section = section.takeIf { start != null })
+            }
+        }
+        return truncate(url, title, from, maxChars, cut || start != null).copy(section = section.takeIf { start != null })
     }
 
     /**
@@ -164,6 +208,8 @@ class PageReader(
 
                 override fun tail(node: Node, depth: Int) {
                     if (node is Element && node.tagName() in BLOCK_TAGS) out.append("\n\n")
+                    // A table row reads "Height 343 m", not "Height343 m".
+                    if (node is Element && (node.nameIs("th") || node.nameIs("td"))) out.append(' ')
                 }
             },
             root,
@@ -183,6 +229,16 @@ class PageReader(
         private const val BOT_SCAN_CHARS = 20_000
         private const val SNIFF_BYTES = 1024
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+        private val HEADINGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+        private const val BANNER_MAX_CHARS = 2_000
+
+        /** Page chrome outside the content: skip links, menus and banners by their role. */
+        private const val CHROME = ".mw-jump-link, [role=navigation], [role=banner], [role=contentinfo], [role=search], [role=menu], [role=dialog]"
+        private const val BANNERS = "[id*=cookie], [class*=cookie], [id*=consent], [class*=consent]"
+
+        /** Inside the content: edit links, reference marks and lists, tables of contents, navigation boxes, categories. */
+        private const val CONTENT_CHROME = ".mw-editsection, sup.reference, .mw-cite-backlink, .reflist, .references, " +
+            ".mw-references-wrap, #toc, .toc, .navbox, .vertical-navbox, .catlinks, .noprint, .mw-empty-elt"
         private val BLOCK_TAGS = setOf(
             "p", "div", "section", "article", "main", "h1", "h2", "h3", "h4", "h5", "h6",
             "ul", "ol", "li", "pre", "blockquote", "table", "tr", "hr", "figure", "figcaption",

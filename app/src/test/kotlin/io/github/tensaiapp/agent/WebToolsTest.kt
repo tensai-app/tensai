@@ -2,11 +2,16 @@ package io.github.tensaiapp.agent
 
 import io.github.tensaiapp.data.memory.MemoryContext
 import io.github.tensaiapp.websearch.FallbackSearch
+import io.github.tensaiapp.websearch.HttpFetcher
 import io.github.tensaiapp.websearch.PageReader
 import io.github.tensaiapp.websearch.SearchError
 import io.github.tensaiapp.websearch.SearchProvider
 import io.github.tensaiapp.websearch.SearchResult
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -140,9 +145,14 @@ class WebToolsTest {
         assertTrue(searchTool.description, searchTool.description.contains("web_fetch"))
         assertFalse(searchTool.description, searchTool.description.contains("snippet"))
         assertTrue(fetch.description, fetch.description.contains("page"))
+        // TEN-183: what to look for, and the page to name in the answer.
+        assertTrue(fetch.description, fetch.description.contains("focus"))
+        assertTrue(fetch.description, fetch.description.contains("Name the page you used"))
+        assertTrue(fetch.parametersSchema.contains("\"focus\":{\"type\":\"string\""))
+        assertTrue(fetch.parametersSchema.contains("\"required\":[\"url\"]"))
         // Prompt tokens on a small model: a sentence or two each.
         assertTrue(searchTool.description.length <= 120)
-        assertTrue(fetch.description.length <= 80)
+        assertTrue(fetch.description.length <= 100)
     }
 
     @Test fun noResultsIsNotAnError() {
@@ -387,5 +397,84 @@ class WebToolsTest {
         assertFalse(searchTool.requiresConfirmation("""{"query":"x"}""", ConversationTrust()))
         assertTrue(searchTool.returnsUntrustedContent)
         assertTrue(fetchWith(FakeHttp()).returnsUntrustedContent)
+    }
+
+    private val saturn = "<html><head><title>Saturn</title></head><body><main><p>Saturn is a planet.</p>" +
+        "<h2 id=\"Moons\">Moons</h2><p>It has 274 moons.</p></main></body></html>"
+
+    @Test fun aSecondReadOfTheSamePageInATurnIsANoteNotAFetch() = runBlocking {
+        val http = FakeHttp(html(saturn), html(saturn), html(saturn), html(saturn))
+        val tool = fetchWith(http)
+        fun args(url: String, focus: String? = null) = """{"url":"$url"""" + (focus?.let { ""","focus":"$it"""" } ?: "") + "}"
+        val page = "https://en.wikipedia.org/wiki/Saturn"
+
+        withContext(TurnReads()) {
+            val first = tool.execute(args(page))
+            assertTrue(first.text, first.text.contains("Saturn is a planet."))
+
+            // The same page: not fetched again.
+            val again = tool.execute(args("http://EN.wikipedia.org/wiki/Saturn"))
+            assertFalse(again.isError)
+            assertTrue(again.text, again.text.contains("already read"))
+            assertEquals(1, http.urls.size)
+
+            // A fragment that names no section is the same read: fetched, then told so.
+            val unmatched = tool.execute(args("$page#Results"))
+            assertTrue(unmatched.text, unmatched.text.contains("already read"))
+            assertEquals(2, http.urls.size)
+
+            // A section is another read, once.
+            val section = tool.execute(args("$page#Moons"))
+            assertTrue(section.text, section.text.contains("Moons\n\nIt has 274 moons."))
+            assertTrue(tool.execute(args("$page#Moons")).text.contains("already read"))
+            assertEquals(3, http.urls.size)
+
+            // So is another focus.
+            assertTrue(tool.execute(args(page, focus = "number of moons")).text.contains("274"))
+            assertEquals(4, http.urls.size)
+        }
+        // Outside a turn nothing is remembered.
+        val outside = FakeHttp(html(saturn), html(saturn))
+        fetchWith(outside).execute(args(page))
+        fetchWith(outside).execute(args(page))
+        assertEquals(2, outside.urls.size)
+    }
+
+    @Test fun aFragmentUrlIsVouchedAsThePageItNames() {
+        assertFalse(fetchAsks("https://example.com/1#Results", afterSearch()))
+    }
+
+    @Test fun aReadTheTurnGaveUpOnIsNotRecordedAndARetryFetchesThePage() = runBlocking {
+        val http = FakeHttp(html(saturn), html(saturn))
+        // The turn's timeout or Stop lands while the page is on its way: the read still finishes.
+        val cancelling = object : HttpFetcher by http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long, maxBytes: Int) =
+                http.get(url, headers, timeoutMs, maxBytes).also { currentCoroutineContext().cancel() }
+        }
+        val reads = TurnReads()
+        val page = """{"url":"https://en.wikipedia.org/wiki/Saturn"}"""
+
+        launch(reads) { WebFetchTool(PageReader(cancelling, PublicGuard, httpsOnly = true)).execute(page) }.join()
+        val retry = withContext(reads) { fetchWith(http).execute(page) }
+
+        assertTrue(retry.text, retry.text.contains("Saturn is a planet."))
+        assertEquals(2, http.urls.size)
+    }
+
+    @Test fun aLongUrlAndSectionTakeTheirRoomFromThePageText() {
+        val heading = "Section " + "very long heading ".repeat(20).trim()
+        val page = "<html><head><title>Long</title></head><body><main><p>Intro.</p><h2 id=\"s\">$heading</h2><p>" +
+            "Body text that goes on. ".repeat(150) + "</p></main></body></html>"
+        val url = "https://example.com/" + "a".repeat(260) + "#s"
+
+        val result = run(fetchTool(html(page)), """{"url":"$url"}""")
+
+        assertTrue(result.text, result.text.contains("\nsection: Section very long heading"))
+        assertTrue("was ${result.text.length}", result.text.length <= WebToolLimits.ResultChars)
+        assertTrue(result.text.endsWith("[page cut]"))
+    }
+
+    @Test fun aFragmentNeverVouchesForTheUrlItSpells() {
+        assertTrue(fetchAsks("https://other.org/#https://example.com/1", afterSearch()))
     }
 }

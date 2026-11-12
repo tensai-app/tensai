@@ -204,6 +204,22 @@ class ToolCallContext(val callId: String) : AbstractCoroutineContextElement(Key)
 }
 
 /**
+ * What the calls of one turn have read, in the coroutine context of [Tool.execute]: [AgentRuntime] puts a new one in each
+ * turn, so `web_fetch` answers a second read of the same page with a note instead of the same text (TEN-183). Gone with
+ * the turn; absent outside one.
+ */
+class TurnReads : AbstractCoroutineContextElement(Key) {
+    private val keys = HashSet<String>()
+
+    operator fun contains(key: String): Boolean = synchronized(keys) { key in keys }
+
+    /** Records [key], `false` when the turn had already read it. */
+    fun add(key: String): Boolean = synchronized(keys) { keys.add(key) }
+
+    companion object Key : CoroutineContext.Key<TurnReads>
+}
+
+/**
  * Whether a call of this tool with [argsJson] waits for the user: its own [Tool.requiresConfirmation], and the rule every
  * tool shares (TEN-211): once the user's messages are in the conversation ([ConversationTrust.readPersonal]), nothing that
  * can carry them off the phone or into another app runs unasked, so every [ToolTier.Network] and [ToolTier.PhoneAction]

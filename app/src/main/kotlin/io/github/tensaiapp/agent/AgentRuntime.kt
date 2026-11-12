@@ -192,6 +192,7 @@ class AgentRuntime(
         var askedAgain = false
         // What the gate reads (web_fetch, memory remember): the whole history, then each message the turn adds to it.
         var trust = request.messages.fold(ConversationTrust(), ::trustWith)
+        val reads = TurnReads()
         while (true) {
             val forced = callsMade >= MaxToolCallsPerTurn || failedInARow >= MaxFailedCallsInARow
             emit(AgentEvent.ReplyStarted(index))
@@ -241,7 +242,7 @@ class AgentRuntime(
             history += replied
             trust = trustWith(trust, replied)
             for ((i, call) in calls.withIndex()) {
-                val outcome = executeCall(call, tools, trust, overLimit = callsMade + i >= MaxToolCallsPerTurn)
+                val outcome = executeCall(call, tools, trust, overLimit = callsMade + i >= MaxToolCallsPerTurn, reads)
                 emit(AgentEvent.ToolCallFinished(outcome))
                 okCall = outcome.status == ToolCallStatus.Ok
                 when (outcome.status) {
@@ -314,6 +315,7 @@ class AgentRuntime(
         tools: List<Tool>,
         trust: ConversationTrust,
         overLimit: Boolean,
+        reads: TurnReads,
     ): ToolCallOutcome {
         val tool = tools.firstOrNull { it.name == call.name }
         val startedAt = clock()
@@ -353,7 +355,7 @@ class AgentRuntime(
 
         val ranFrom = clock()
         return try {
-            val result = runDetached(tool, args, call.id)
+            val result = runDetached(tool, args, call.id, reads)
             val took = clock() - ranFrom
             // Text other people wrote reaches the prompt, tokenized with special tokens parsed: a page or a message
             // holding `<|im_start|>system` would open a real turn (TEN-211).
@@ -378,9 +380,10 @@ class AgentRuntime(
      * the turn: [kotlinx.coroutines.withContext] would wait for a tool that ignores cancellation, and the
      * loop with it. Past the timeout, or on Stop, the tool is cancelled and, if it does not notice, left
      * to finish on its own thread. `null` is the timeout. A [Tool.waitsForUser] has none: it ends with the user's answer or Stop.
+     * The tool sees the call's id and the turn's [reads] in its context.
      */
-    private suspend fun runDetached(tool: Tool, args: String, callId: String): ToolResult? {
-        val running = toolScope.async(ToolCallContext(callId)) { tool.execute(args) }
+    private suspend fun runDetached(tool: Tool, args: String, callId: String, reads: TurnReads): ToolResult? {
+        val running = toolScope.async(ToolCallContext(callId) + reads) { tool.execute(args) }
         return try {
             withTimeoutOrNull(if (tool.waitsForUser) Long.MAX_VALUE else timeoutMs(tool)) { running.await() }.also { if (it == null) running.cancel() }
         } catch (e: CancellationException) {

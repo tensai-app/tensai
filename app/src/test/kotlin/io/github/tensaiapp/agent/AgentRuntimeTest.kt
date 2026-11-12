@@ -13,6 +13,7 @@ import io.github.tensaiapp.engine.ToolChoice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -1153,5 +1154,19 @@ class AgentRuntimeTest {
         assertEquals(ToolCallStatus.Refused, outcome.status)
         assertEquals(GateRefusal.text("reply_notification"), gen.toolResult())
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun theCallsOfATurnShareItsReadsAndTheNextTurnStartsAfresh() = runBlocking {
+        val seen = mutableListOf<TurnReads?>()
+        val runtime = runtime(FakeTool(body = { seen += currentCoroutineContext()[TurnReads]; ToolResult.ok("ok") }))
+
+        runtime.run(userTurn, ScriptedGenerator(reply(calls = listOf(call("c1"), call("c2"))), reply(calls = listOf(call("c3"))), reply("done"))).toList()
+        runtime.run(userTurn, ScriptedGenerator(reply(calls = listOf(call("c4"))), reply("done"))).toList()
+
+        assertEquals(4, seen.size)
+        assertTrue(seen.all { it != null })
+        assertTrue(seen[0] === seen[1] && seen[1] === seen[2])
+        assertTrue(seen[3] !== seen[0])
     }
 }
