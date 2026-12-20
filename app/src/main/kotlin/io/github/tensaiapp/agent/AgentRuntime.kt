@@ -82,7 +82,8 @@ fun interface ConfirmationGate {
  * Guards:
  * - at most [MaxToolCallsPerTurn] calls per turn. Past it the model gets one more generation with
  *   [ToolChoice.None] (tools stay in the prompt, so the KV prefix is reused) and any call it still
- *   makes is dropped;
+ *   makes is dropped, and so is a call it writes as text: only the prose around it is the reply (TEN-228, empty then, the
+ *   chat says what the tools found);
  * - after [MaxFailedCallsInARow] calls in a row that failed ([ToolCallStatus.Error], [ToolCallStatus.Refused] or
  *   [ToolCallStatus.Timeout]),
  *   the same: one generation with [ToolChoice.None], so a small model answers instead of chaining calls
@@ -210,6 +211,9 @@ class AgentRuntime(
                 return@flow
             }
             val turn = reply.turn?.let { bareCall(it, tools) ?: it }
+            // A forced reply makes no call, but a small model may still write one as text the engine did not parse (TEN-228):
+            // only its prose is the answer, whoever reads the event.
+            val content = turn?.content?.let { if (forced) withoutToolCallMarkup(it) else it }
             val calls = if (forced || askedAgain || turn == null) emptyList() else uniqueIds(turn.toolCalls, turnId, index, usedIds)
             // Not a reply whose calls were dropped past the limit (that model wanted more tools, it did not end on nothing),
             // nor one the parser rejected: its prose may be in the stream, and the chat keeps it.
@@ -218,9 +222,9 @@ class AgentRuntime(
             emit(
                 AgentEvent.ReplyFinished(
                     index = index,
-                    content = turn?.content,
+                    content = content,
                     calls = calls,
-                    droppedCalls = forced && turn != null && turn.toolCalls.isNotEmpty(),
+                    droppedCalls = forced && turn != null && (turn.toolCalls.isNotEmpty() || content != turn.content),
                     stats = reply.stats,
                     toolsIgnored = turn?.toolsIgnored ?: false,
                     toolParseFailed = turn?.toolParseFailed ?: false,

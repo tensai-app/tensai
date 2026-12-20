@@ -1,4 +1,4 @@
-package io.github.tensaiapp.ui.screens.chat
+package io.github.tensaiapp.agent
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

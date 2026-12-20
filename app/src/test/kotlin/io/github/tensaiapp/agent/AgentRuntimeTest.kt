@@ -400,6 +400,59 @@ class AgentRuntimeTest {
         assertEquals(AgentEvent.Done, events.last())
     }
 
+    /** TEN-228: past the limit the model wrote its call as text the engine did not parse; the raw block is not the reply. */
+    @Test
+    fun aCallWrittenAsTextInTheForcedReplyIsNotTheAnswer() = runBlocking {
+        val block = """<tool_call> {"name": "echo", "arguments": {"text": "x"}} </tool_call>"""
+        val gen = ScriptedGenerator(reply(calls = (1..5).map { call("c$it") }), reply(block))
+
+        val events = runtime(FakeTool()).run(userTurn, gen).toList()
+
+        val last = events.filterIsInstance<AgentEvent.ReplyFinished>().last()
+        assertEquals("", last.content)
+        assertTrue(last.droppedCalls)
+        assertTrue(last.calls.isEmpty())
+        assertEquals(AgentEvent.Done, events.last())
+    }
+
+    @Test
+    fun theProseAroundACallWrittenAsTextInTheForcedReplyStays() = runBlocking {
+        val text = "Both are tall.\n<tool_call>\n{\"name\": \"echo\", \"arguments\": {}}\n</tool_call>"
+        val gen = ScriptedGenerator(reply(calls = (1..5).map { call("c$it") }), reply(text))
+
+        val events = runtime(FakeTool()).run(userTurn, gen).toList()
+
+        val last = events.filterIsInstance<AgentEvent.ReplyFinished>().last()
+        assertEquals("Both are tall.", last.content)
+        assertTrue(last.droppedCalls)
+    }
+
+    @Test
+    fun aCallWrittenAsTextAfterFailedCallsInARowIsNotTheAnswer() = runBlocking {
+        val failing = FakeTool(body = { ToolResult.error("Error: no") })
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1"))),
+            reply(calls = listOf(call("2"))),
+            reply("""<tool_call>{"name": "echo", "arguments": {}}</tool_call>"""),
+        )
+
+        val last = runtime(failing).run(userTurn, gen).toList().filterIsInstance<AgentEvent.ReplyFinished>().last()
+
+        assertEquals("", last.content)
+        assertTrue(last.droppedCalls)
+    }
+
+    @Test
+    fun aCallWrittenAsTextInAnUnforcedReplyIsLeftToTheCaller() = runBlocking {
+        val block = """<tool_call>{"name": "echo", "arguments": {}}</tool_call>"""
+        val gen = ScriptedGenerator(reply(block))
+
+        val last = runtime(FakeTool()).run(userTurn, gen).toList().filterIsInstance<AgentEvent.ReplyFinished>().last()
+
+        assertEquals(block, last.content)
+        assertTrue(!last.droppedCalls)
+    }
+
     @Test
     fun twoFailedCallsInARowForceTheNextReplyToAnswer() = runBlocking {
         val failing = FakeTool(body = { ToolResult.error("Error: no app") })

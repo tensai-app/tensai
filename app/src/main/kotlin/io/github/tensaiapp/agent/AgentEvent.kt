@@ -88,7 +88,7 @@ sealed interface AgentEvent {
      * @param content the final answer text with call markup stripped, `null` when the engine gave no
      *   chat result: use the streamed content then.
      * @param calls the calls to execute, ids made unique. Empty for the last reply of the turn.
-     * @param droppedCalls the reply made calls the runtime did not honour (the forced final answer after the
+     * @param droppedCalls the reply made calls the runtime did not honour, or wrote one as text (the forced final answer after the
      *   call limit): [content] is then the answer without their markup, use it over the streamed text.
      * @param stats stats of this generation, `null` when none was reported.
      * @param toolsIgnored see [io.github.tensaiapp.engine.DecodeEvent.ToolTurn.toolsIgnored].
