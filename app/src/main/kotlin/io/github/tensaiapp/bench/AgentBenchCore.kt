@@ -892,7 +892,7 @@ class BenchRunner(
                     calls += event.calls
                     // The last name may be cut short: only a tool the prompt offered counts.
                     if (event.truncated && event.calls.isEmpty()) truncatedCalls += opened.filter { it in available }
-                    if (event.calls.isEmpty()) event.content?.let { named += toolsNamedInText(it, available) }
+                    if (event.calls.isEmpty()) (event.writtenCallText ?: event.content)?.let { named += toolsNamedInText(it, available) }
                     reasoning?.takeIf { it.isNotBlank() }?.let { reasonings += it }
                     event.content?.takeIf { it.isNotBlank() }?.let { replyTexts += it }
                     tokens += event.stats?.tokensGenerated ?: 0

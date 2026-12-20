@@ -687,6 +687,19 @@ class AgentBenchTest {
         assertTrue(summary.toDisplayLines(BenchTrigger(true), "m", results).contains("named_in_text 1: time (datetime)"))
     }
 
+    /** TEN-228: the forced reply is stripped of its written call, the bench still counts the tool it named. */
+    @Test
+    fun aCallWrittenAsTextInTheForcedReplyIsStillCountedAndNotTheReply() = runBlocking {
+        val calls = (1..5).map { ToolCall("c$it", "datetime", "{}") }
+        val gen = ScriptedGenerator(reply("", calls = calls), reply("""<tool_call> {"name": "datetime", "arguments": {}} </tool_call>"""))
+        val runner = runner(FakeTool("datetime"), generator = gen)
+
+        val result = runBench(listOf(prompt("time", "datetime")), runner, firstCold = false, beforeEach = { null }, log = {}).single()
+
+        assertEquals(listOf("datetime"), result.namedInText)
+        assertNull(result.reply)
+    }
+
     @Test
     fun aCallWhoseResultIsAnErrorIsLoggedAndCountedTheVerdictUnchanged() = runBlocking {
         val bad = ToolCall("c1", "datetime", """{"timezone":"Mars/Olympus"}""")

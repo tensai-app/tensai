@@ -88,8 +88,10 @@ sealed interface AgentEvent {
      * @param content the final answer text with call markup stripped, `null` when the engine gave no
      *   chat result: use the streamed content then.
      * @param calls the calls to execute, ids made unique. Empty for the last reply of the turn.
-     * @param droppedCalls the reply made calls the runtime did not honour, or wrote one as text (the forced final answer after the
+     * @param droppedCalls the reply made calls the runtime did not honour (the forced final answer after the
      *   call limit): [content] is then the answer without their markup, use it over the streamed text.
+     * @param writtenCallText the content as the model wrote it, set only when [content] is it with a call written as text
+     *   stripped (TEN-228, the forced final answer only): for the bench, which counts the tools such a reply names.
      * @param stats stats of this generation, `null` when none was reported.
      * @param toolsIgnored see [io.github.tensaiapp.engine.DecodeEvent.ToolTurn.toolsIgnored].
      * @param toolParseFailed see [io.github.tensaiapp.engine.DecodeEvent.ToolTurn.toolParseFailed].
@@ -109,6 +111,7 @@ sealed interface AgentEvent {
         val truncated: Boolean,
         val retrying: Boolean = false,
         val raw: String? = null,
+        val writtenCallText: String? = null,
     ) : AgentEvent
 
     /** A call is about to be validated, confirmed and run. */

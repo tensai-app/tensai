@@ -410,7 +410,8 @@ class AgentRuntimeTest {
 
         val last = events.filterIsInstance<AgentEvent.ReplyFinished>().last()
         assertEquals("", last.content)
-        assertTrue(last.droppedCalls)
+        assertFalse(last.droppedCalls)
+        assertTrue(last.writtenCallText!!.contains("<tool_call>"))
         assertTrue(last.calls.isEmpty())
         assertEquals(AgentEvent.Done, events.last())
     }
@@ -424,7 +425,8 @@ class AgentRuntimeTest {
 
         val last = events.filterIsInstance<AgentEvent.ReplyFinished>().last()
         assertEquals("Both are tall.", last.content)
-        assertTrue(last.droppedCalls)
+        assertFalse(last.droppedCalls)
+        assertTrue(last.writtenCallText!!.contains("<tool_call>"))
     }
 
     @Test
@@ -439,7 +441,8 @@ class AgentRuntimeTest {
         val last = runtime(failing).run(userTurn, gen).toList().filterIsInstance<AgentEvent.ReplyFinished>().last()
 
         assertEquals("", last.content)
-        assertTrue(last.droppedCalls)
+        assertFalse(last.droppedCalls)
+        assertTrue(last.writtenCallText!!.contains("<tool_call>"))
     }
 
     @Test
@@ -450,7 +453,7 @@ class AgentRuntimeTest {
         val last = runtime(FakeTool()).run(userTurn, gen).toList().filterIsInstance<AgentEvent.ReplyFinished>().last()
 
         assertEquals(block, last.content)
-        assertTrue(!last.droppedCalls)
+        assertNull(last.writtenCallText)
     }
 
     @Test
