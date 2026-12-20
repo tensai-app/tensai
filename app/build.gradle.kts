@@ -8,7 +8,9 @@ plugins {
 
 android {
     namespace = "io.github.tensaiapp"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     // Same NDK as llama-kt. The app module packages the native libs, and AGP strips them with
     // its own module's NDK: without this it looked for its default NDK, which isn't installed,
     // logged "Unable to strip ... packaging them as they are" and shipped libllamakt.so with
