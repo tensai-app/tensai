@@ -16,7 +16,7 @@ import io.github.tensaiapp.data.models.ModelEntity
  * @param fileName the GGUF file of that quant in the repo.
  * @param supportsTools its chat template takes tools (checked against the Hub when the entry was added).
  * @param supportsThinking its chat template has a thinking mode (`enable_thinking`, TEN-149).
- * @param onboarding offered by the first-run onboarding (the three it has always offered); the rest
+ * @param onboarding offered by the first-run onboarding (LFM3 1.7B in place of Qwen3 1.7B since TEN-230); the rest
  *   only shows in Discover's "Recommended for your device".
  */
 internal data class CatalogModel(
@@ -62,9 +62,10 @@ internal data class Recommendation(val recommended: RatedModel, val others: List
 
 /**
  * The embedded catalog and the rule that picks from it. No network: `catalog.json` ships in the
- * APK, sizes are the real bartowski Q4_K_M files, attention shapes are each model's published
+ * APK, sizes are the real Q4_K_M files, attention shapes are each model's published
  * config (2 x layers x kv heads x head dim elements per token), all dense so there is no windowed
- * cache.
+ * cache. LFM3 is hybrid (11 of its 24 blocks own a cache): it is priced as if all 24 did, which only
+ * over-estimates.
  */
 internal object OnboardingCatalog {
 

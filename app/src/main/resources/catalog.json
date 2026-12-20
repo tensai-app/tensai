@@ -18,6 +18,23 @@
       "onboarding": true
     },
     {
+      "repo": "LiquidAI/LFM3-1.7B-GGUF",
+      "file": "LFM3-1.7B-Q4_K_M.gguf",
+      "name": "LFM3 1.7B",
+      "quant": "Q4_K_M",
+      "sizeBytes": 1099627808,
+      "params": 1728801600,
+      "architecture": "lfm3",
+      "contextLength": 262144,
+      "embeddingLength": 2048,
+      "blockCount": 24,
+      "kvHeads": 4,
+      "headDim": 128,
+      "tools": true,
+      "thinking": true,
+      "onboarding": true
+    },
+    {
       "repo": "bartowski/Qwen_Qwen3-1.7B-GGUF",
       "file": "Qwen_Qwen3-1.7B-Q4_K_M.gguf",
       "name": "Qwen3 1.7B Instruct",
@@ -31,8 +48,7 @@
       "kvHeads": 8,
       "headDim": 128,
       "tools": true,
-      "thinking": true,
-      "onboarding": true
+      "thinking": true
     },
     {
       "repo": "bartowski/Qwen_Qwen3-4B-GGUF",
