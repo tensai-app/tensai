@@ -194,9 +194,9 @@ object CompatibilityChecker {
     /**
      * Architectures fastest on the big CPU cores: the dense transformers (see this object's KDoc),
      * and lfm2 (TEN-151, LFM2.5-2.6B: 3.6 tok/s on CPU against 3.1 on Vulkan, same time to first
-     * token).
+     * token), and lfm3 (TEN-183 bench, LFM3-1.7B on CPU).
      */
-    private val DENSE_ARCH_MARKERS = listOf("qwen", "llama", "gemma", "lfm2")
+    private val DENSE_ARCH_MARKERS = listOf("qwen", "llama", "gemma", "lfm2", "lfm3")
 
     /**
      * The verdict for [model], from the very plan [LoadPolicy.compute] would load it with (TEN-150):

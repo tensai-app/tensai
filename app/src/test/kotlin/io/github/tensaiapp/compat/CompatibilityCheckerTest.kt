@@ -172,6 +172,7 @@ class CompatibilityCheckerTest {
         ).recommendedBackend
 
         assertEquals(BackendHint.Cpu, hintFor("lfm2"))
+        assertEquals(BackendHint.Cpu, hintFor("lfm3"))
         assertEquals(BackendHint.Gpu, hintFor("nemotron_h"))
     }
 

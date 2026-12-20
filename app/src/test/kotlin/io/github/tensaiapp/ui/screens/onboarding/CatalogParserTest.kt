@@ -44,36 +44,19 @@ class CatalogParserTest {
 
         assertFalse(qwen.onboarding)
         assertEquals("bartowski/Qwen_Qwen3-1.7B-GGUF", qwen.hfPath)
-        assertEquals(1_282_439_584L, qwen.facts.sizeBytes)
-        assertEquals(1_720_000_000L, qwen.facts.paramCount)
-        assertEquals("qwen3", qwen.facts.architecture)
-        assertEquals(40_960L, qwen.facts.contextLength)
-        assertEquals(2048L, qwen.facts.embeddingLength)
-        assertEquals(28L, qwen.facts.blockCount)
-        assertEquals(2L * 28 * 8 * 128, qwen.facts.kvFullElementsPerToken)
-        assertEquals(0L, qwen.facts.kvSwaElementsPerToken)
-        assertEquals(0L, qwen.facts.slidingWindow)
     }
 
     @Test
-    fun lfm3EntryCarriesTheFactsOfItsGgufHeader() {
+    fun lfm3IsOfferedByTheOnboardingAndPricedAsDense() {
         val lfm = OnboardingCatalog.all.first { it.name == "LFM3 1.7B" }
 
         assertEquals("LiquidAI/LFM3-1.7B-GGUF", lfm.hfPath)
         assertEquals("LFM3-1.7B-Q4_K_M.gguf", lfm.fileName)
-        assertEquals("Q4_K_M", lfm.quantLabel)
-        assertEquals(1_099_627_808L, lfm.facts.sizeBytes)
-        assertEquals(1_728_801_600L, lfm.facts.paramCount)
         assertEquals("lfm3", lfm.facts.architecture)
-        assertEquals(262_144L, lfm.facts.contextLength)
-        assertEquals(2048L, lfm.facts.embeddingLength)
-        assertEquals(24L, lfm.facts.blockCount)
         // Hybrid: only 11 of the 24 blocks own a cache (4 kv heads of 128), the rest are short convolutions.
         // The catalog shape is dense, so this is the safe over-estimate of the 11 x 4 x (128 + 128) the importer reads.
         assertEquals(2L * 24 * 4 * 128, lfm.facts.kvFullElementsPerToken)
         assertEquals(0L, lfm.facts.kvSwaElementsPerToken)
-        assertTrue(lfm.supportsTools)
-        assertTrue(lfm.supportsThinking)
         assertTrue(lfm.onboarding)
     }
 

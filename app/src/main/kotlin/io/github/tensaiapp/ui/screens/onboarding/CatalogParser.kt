@@ -11,7 +11,8 @@ internal data class CatalogFileDto(val version: Int = 1, val models: List<Catalo
 /**
  * One entry of the catalog: the facts [io.github.tensaiapp.compat.CompatibilityChecker]
  * needs, offline. [kvHeads] and [headDim] give the attention shape, the KV cache is
- * `2 * blockCount * kvHeads * headDim` elements per token (dense, no sliding window).
+ * `2 * blockCount * kvHeads * headDim` elements per token, as if every block were dense full
+ * attention: exact for the dense models, an over-estimate for a hybrid one (LFM3).
  */
 @Serializable
 internal data class CatalogEntryDto(
