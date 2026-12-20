@@ -32,13 +32,13 @@
     },
     {
       "id": "saturn-moons",
-      "prompt": "How many moons did Saturn have after the IAU recognized 128 new ones in March 2025? Look it up online.",
+      "prompt": "How many new moons of Saturn were announced in March 2025? Look it up online.",
       "expected": [
         "web_search",
         "web_fetch"
       ],
       "answer": {
-        "number": 274
+        "number": 128
       },
       "tags": [
         "web"

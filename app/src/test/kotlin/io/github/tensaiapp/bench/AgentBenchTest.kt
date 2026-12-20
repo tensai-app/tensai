@@ -1103,9 +1103,9 @@ class AgentBenchTest {
         )
         assertTrue(prompts.all { it.tags == setOf("web") && it.expected == setOf("web_search", "web_fetch") && it.answer != null && it.maxTokens == null })
         assertEquals("In which year did line b of the Rennes metro open? Search the web.", byId.getValue("rennes-metro-b").prompt)
-        // Pinned to the March 2025 count: later pages give more.
-        assertEquals("How many moons did Saturn have after the IAU recognized 128 new ones in March 2025? Look it up online.", byId.getValue("saturn-moons").prompt)
-        assertEquals(AnswerCheck.Number(274.0), byId.getValue("saturn-moons").answer)
+        // The March 2025 announcement: a fixed number, unlike the running total.
+        assertEquals("How many new moons of Saturn were announced in March 2025? Look it up online.", byId.getValue("saturn-moons").prompt)
+        assertEquals(AnswerCheck.Number(128.0), byId.getValue("saturn-moons").answer)
         // The Eiffel Tower is 324 or 330 m, antenna or not.
         assertEquals(AnswerCheck.Number(304.0, 10.0), byId.getValue("skytree-vs-eiffel").answer)
         assertEquals(AnswerCheck.Number(29778.0, 600.0), byId.getValue("roazhon-capacity").answer)
