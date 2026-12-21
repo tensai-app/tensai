@@ -691,7 +691,7 @@ class AgentBenchTest {
     @Test
     fun aCallWrittenAsTextInTheForcedReplyIsStillCountedAndNotTheReply() = runBlocking {
         val calls = (1..5).map { ToolCall("c$it", "datetime", "{}") }
-        val gen = ScriptedGenerator(reply("", calls = calls), reply("""<tool_call> {"name": "datetime", "arguments": {}} </tool_call>"""))
+        val gen = ScriptedGenerator(reply("", calls = calls), reply("""<tool_call> {"name": "datetime", "arguments": {}} </tool_call>"""), reply("""<tool_call> {"name": "datetime", "arguments": {}} </tool_call>"""))
         val runner = runner(FakeTool("datetime"), generator = gen)
 
         val result = runBench(listOf(prompt("time", "datetime")), runner, firstCold = false, beforeEach = { null }, log = {}).single()

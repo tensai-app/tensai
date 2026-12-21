@@ -191,6 +191,8 @@ class AgentRuntime(
         // The last call ended ok, so the model has something to answer from; and whether the empty answer's one retry is spent.
         var okCall = false
         var askedAgain = false
+        // The retry follows a forced reply that was only a call written as text: it also carries [NoToolsNote].
+        var noToolsNote = false
         // What the gate reads (web_fetch, memory remember): the whole history, then each message the turn adds to it.
         var trust = request.messages.fold(ConversationTrust(), ::trustWith)
         val reads = TurnReads()
@@ -198,7 +200,10 @@ class AgentRuntime(
             val forced = callsMade >= MaxToolCallsPerTurn || failedInARow >= MaxFailedCallsInARow
             emit(AgentEvent.ReplyStarted(index))
             val generation = request.copy(
-                messages = history.toList(),
+                // The note goes last, after the whole history: the prompt up to there is the one the forced reply had, so the
+                // engine's common-prefix reuse keeps it (tools block included) and prefills only the note. Not in [history]:
+                // it is asked once and never replayed. A user message, as a system one after the first is not allowed by every template.
+                messages = if (noToolsNote) history + ChatMessage(MessageRole.User, NoToolsNote) else history.toList(),
                 tools = definitions,
                 toolChoice = if (forced || askedAgain) ToolChoice.None else ToolChoice.Auto,
                 sampling = if (askedAgain) request.sampling.copy(enableThinking = false, reasoningBudget = null) else request.sampling,
@@ -217,8 +222,12 @@ class AgentRuntime(
             val calls = if (forced || askedAgain || turn == null) emptyList() else uniqueIds(turn.toolCalls, turnId, index, usedIds)
             // Not a reply whose calls were dropped past the limit (that model wanted more tools, it did not end on nothing),
             // nor one the parser rejected: its prose may be in the stream, and the chat keeps it.
-            val askAgain = calls.isEmpty() && okCall && !askedAgain && turn != null && turn.toolCalls.isEmpty() &&
-                !turn.toolParseFailed && turn.content.isBlank() && reply.stats?.stopReason !in NoSecondAsk
+            // The forced reply (TEN-233) is asked again too when only a call written as text was in it, whether the last
+            // call ended ok or not: after failures an answer saying what could not be found beats the canned fallback.
+            val writtenOnly = forced && content != null && content.isBlank() && turn?.content?.isNotBlank() == true
+            val askAgain = calls.isEmpty() && !askedAgain && turn != null && turn.toolCalls.isEmpty() &&
+                !turn.toolParseFailed && reply.stats?.stopReason !in NoSecondAsk &&
+                ((okCall && turn.content.isBlank()) || writtenOnly)
             emit(
                 AgentEvent.ReplyFinished(
                     index = index,
@@ -236,6 +245,7 @@ class AgentRuntime(
             )
             if (askAgain) {
                 askedAgain = true
+                noToolsNote = writtenOnly
                 index++
                 continue
             }
@@ -436,6 +446,14 @@ class AgentRuntime(
         const val ResultTokenBudget = 512
 
         private const val QueueRetryPauseMs = 250L
+
+        /**
+         * Said once, last, when the forced reply (no tool choice) still wrote a call as text (TEN-233): the model did not
+         * take the absence of a call for the absence of tools. Plain and generic: no tool name, no prompt or model case.
+         */
+        private const val NoToolsNote =
+            "No tool is available any more, do not write a tool call. Answer now in plain text from what you have already read; " +
+                "if it was not enough, say what you could not find."
 
         /** How an empty answer can end without being asked for again: stopped, failed, or no room left in the context. */
         private val NoSecondAsk: Set<StopReason?> =

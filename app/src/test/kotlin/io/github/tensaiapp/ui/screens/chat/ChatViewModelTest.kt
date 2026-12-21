@@ -1709,6 +1709,8 @@ class ChatViewModelTest {
         engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""))
         engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":1}"""))
         engine.scriptQueue += answerReply("<tool_call> <function=web_search> <parameter=query> Lyon current weather </tool_call>")
+        // Asked once more (TEN-233), and it wrote the call again.
+        engine.scriptQueue += answerReply("<tool_call> <function=web_search> <parameter=query> Lyon current weather </tool_call>")
         val id = chatRepository.createConversation(modelId = null)
 
         newViewModel(id).send("erase fact 1")
