@@ -75,6 +75,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.yield
+import androidx.compose.runtime.saveable.SaverScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -205,7 +206,10 @@ class ChatViewModelTest {
      * rather than the receiver's job, so [awaitGeneration] has something to join that holds the
      * generations and nothing else.
      */
-    private fun CoroutineScope.newViewModel(conversationId: String?): ChatViewModel {
+    private fun CoroutineScope.newViewModel(
+        conversationId: String?,
+        draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
+    ): ChatViewModel {
         if (answerJob.children.none()) {
             launch(answerJob) { chatTurns.answerUnattended(confirmationGate, askUserGate) { logLines += it } }
             launch(answerJob) {
@@ -216,10 +220,13 @@ class ChatViewModelTest {
                 ) { logLines += it }
             }
         }
-        return buildViewModel(conversationId)
+        return buildViewModel(conversationId, draft)
     }
 
-    private fun CoroutineScope.buildViewModel(conversationId: String?) = ChatViewModel(
+    private fun CoroutineScope.buildViewModel(
+        conversationId: String?,
+        draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
+    ) = ChatViewModel(
         conversationId = conversationId,
         chatRepository = chatRepository,
         inferenceQueue = inferenceQueue,
@@ -235,6 +242,7 @@ class ChatViewModelTest {
         chatTurns = chatTurns,
         globalInstructions = globalInstructions,
         systemPrompts = systemPrompts,
+        draft = draft,
         log = { logLines += it },
     )
 
@@ -1624,6 +1632,57 @@ class ChatViewModelTest {
         viewModel.setSystemPrompt("Be brief.")
         awaitGeneration()
         assertEquals("Be brief.", chatRepository.getConversation(conversation.id)!!.systemPrompt)
+    }
+
+    /**
+     * The screen's view model is rebuilt when it leaves composition (model load, global instructions page,
+     * rotation): the instruction and the Tools switch set on a draft are held by the draft the screen saves,
+     * so the rebuilt one shows them and its first message carries them.
+     */
+    @Test
+    fun aDraftsInstructionAndToolsSwitchSurviveARebuiltViewModel() = runBlocking {
+        loadFakeModel()
+        val saved = MutableStateFlow(ConversationSettings())
+        val first = newViewModel(null, draft = saved)
+        first.setSystemPrompt("You answer in haiku.")
+        first.setToolsEnabled(false)
+        awaitGeneration()
+
+        val rebuilt = newViewModel(null, draft = saved)
+        assertEquals("You answer in haiku.", rebuilt.systemPrompt.first())
+        assertFalse(rebuilt.toolsEnabled.first())
+
+        rebuilt.send("hi")
+        awaitGeneration()
+        val conversation = chatRepository.getConversation(rebuilt.currentConversationId.value!!)!!
+        assertEquals("You answer in haiku.", conversation.systemPrompt)
+        assertFalse(conversation.toolsEnabled)
+        assertEquals("You answer in haiku.", engine.lastRequest!!.messages.first().content)
+    }
+
+    /** The screen saves the draft right after a setter call (the sheet closing into a navigation): the change is already in it. */
+    @Test
+    fun aDraftSettingIsInTheSavedDraftTheMomentItsSetterReturns() = runBlocking {
+        val saved = MutableStateFlow(ConversationSettings())
+        val viewModel = buildViewModel(null, saved)
+        viewModel.setSystemPrompt("You answer in haiku.")
+        viewModel.setToolsEnabled(false)
+
+        assertEquals("You answer in haiku.", saved.value.systemPrompt)
+        assertFalse(saved.value.toolsEnabled)
+        awaitGeneration()
+    }
+
+    /** Every field of the draft comes back from the saver, none shifted onto another. */
+    @Test
+    fun theDraftSaverRoundTripsEveryField() {
+        val settings = ConversationSettings(
+            samplingJson = "{\"temperature\":0.3}", systemPrompt = "Be brief.", enableThinking = false, toolsEnabled = false, createdAt = 1234L,
+        )
+        val saved = with(DraftSettingsSaver) { SaverScope { true }.save(MutableStateFlow(settings)) }
+        assertEquals(settings, DraftSettingsSaver.restore(saved!!)!!.value)
+        val blank = with(DraftSettingsSaver) { SaverScope { true }.save(MutableStateFlow(ConversationSettings())) }
+        assertEquals(ConversationSettings(), DraftSettingsSaver.restore(blank!!)!!.value)
     }
 
     /** Two quick sends on a draft create one row, and a later turn reuses it. */

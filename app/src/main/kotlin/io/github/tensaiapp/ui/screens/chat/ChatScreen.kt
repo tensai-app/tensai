@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import io.github.tensaiapp.R
 import io.github.tensaiapp.data.chat.SendState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import io.github.tensaiapp.runtime.QueueState
 import io.github.tensaiapp.runtime.residentModel
@@ -123,7 +125,10 @@ fun ChatScreen(
     // saying "new". Read only when the view model is built: it is that instance's own id coming
     // back, never a reason to build another one.
     var createdConversationId by rememberSaveable { mutableStateOf<String?>(null) }
-    val viewModel = remember(conversationId) { ChatViewModel(conversationId ?: createdConversationId) }
+    // A draft's settings, saved for the same reason: the instruction or Tools switch set before the first
+    // message must outlive the view model being rebuilt when this screen leaves composition and comes back.
+    val draftSettings = rememberSaveable(saver = DraftSettingsSaver) { MutableStateFlow(ConversationSettings()) }
+    val viewModel = remember(conversationId) { ChatViewModel(conversationId ?: createdConversationId, draft = draftSettings) }
     // Leaving this conversation (another one, a new chat, Models) ends the cache warm-up
     // that was preparing for the user's next message here. Keyed on the instance, so switching
     // conversations disposes the outgoing one's. The reply itself is not touched, see ChatViewModel.leave.
@@ -622,3 +627,30 @@ private fun RegenerateButton(onClick: () -> Unit) {
         )
     }
 }
+
+/**
+ * [ChatScreen]'s draft settings across a rebuilt composition or process death. A map by field name, built on
+ * [ConversationSettings.copy], so a field added later is saved by adding one line and never shifts another.
+ */
+internal val DraftSettingsSaver = Saver<MutableStateFlow<ConversationSettings>, Map<String, Any?>>(
+    save = {
+        with(it.value) {
+            mapOf(
+                "samplingJson" to samplingJson, "systemPrompt" to systemPrompt, "enableThinking" to enableThinking,
+                "toolsEnabled" to toolsEnabled, "createdAt" to createdAt,
+            )
+        }
+    },
+    restore = {
+        val defaults = ConversationSettings()
+        MutableStateFlow(
+            defaults.copy(
+                samplingJson = it["samplingJson"] as String?,
+                systemPrompt = it["systemPrompt"] as String?,
+                enableThinking = it["enableThinking"] as? Boolean ?: defaults.enableThinking,
+                toolsEnabled = it["toolsEnabled"] as? Boolean ?: defaults.toolsEnabled,
+                createdAt = it["createdAt"] as Long?,
+            ),
+        )
+    },
+)

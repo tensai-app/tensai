@@ -353,7 +353,7 @@ internal const val DefaultEnableThinking = true
  * [ChatRepository.createConversation] on the draft's first send. The defaults are a fresh row's.
  * [createdAt] is read, never edited: the base prompt's date (see [SystemPrompt]), `null` for a draft.
  */
-private data class ConversationSettings(
+data class ConversationSettings(
     val samplingJson: String? = null,
     val systemPrompt: String? = null,
     val enableThinking: Boolean = DefaultEnableThinking,
@@ -384,7 +384,8 @@ private fun ConversationEntity?.settings(): ConversationSettings =
  * mid-stream, the same way a model load survives leaving the loading screen. This class is
  * deliberately not an `androidx.lifecycle.ViewModel` for the same reason `LoadModelViewModel`
  * isn't — the project has no such dependency yet (see `RuntimeGraph`'s "framework-free
- * composition root" KDoc). `ChatScreen` `remember`s one instance per `conversationId`.
+ * composition root" KDoc). `ChatScreen` `remember`s one instance per `conversationId`, and saves a draft's settings
+ * apart from it (see the `draft` parameter), since that instance is rebuilt whenever the screen leaves composition.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
@@ -404,6 +405,12 @@ class ChatViewModel(
     /** The user's instructions for every chat ([io.github.tensaiapp.data.InstructionsSettings]): a layer of each request, previewed by the settings sheet. */
     val globalInstructions: Flow<String> = RuntimeGraph.instructionsSettings.global,
     private val systemPrompts: SystemPrompt = SystemPrompt(),
+    /**
+     * Where a draft keeps its settings, see [draft]. [ChatScreen] saves it: its `remember`ed view model is
+     * rebuilt whenever the screen leaves composition (a model load, the global instructions page, a rotation)
+     * and a draft that held its settings itself would come back empty.
+     */
+    private val draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
     /** A line about a reply for logcat, under [ChatLogTag]: replaced by the JVM tests, which have no logcat. */
     private val log: (String) -> Unit = { Log.i(ChatLogTag, it) },
 ) {
@@ -412,8 +419,7 @@ class ChatViewModel(
     /** The conversation this instance is bound to, `null` while it is still a draft (TEN-106). Set once, by the draft's first [send]. */
     val currentConversationId: StateFlow<String?> = _conversationId.asStateFlow()
 
-    /** A draft's settings, until its first [send] turns them into a row. Unused once [currentConversationId] is set. */
-    private val draft = MutableStateFlow(ConversationSettings())
+    // [draft]: a draft's settings, until its first [send] turns them into a row. Unused once [currentConversationId] is set.
 
     /**
      * Serializes "is there a row yet" between [ensureConversation] and the settings setters, so a
@@ -622,19 +628,18 @@ class ChatViewModel(
 
     /**
      * Applies a settings change to the draft while there is no row ([onDraft]), to the row once
-     * there is one ([onRow]). Same rules for both: the change applies to the next generation.
+     * there is one ([onRow]), or both when the row appears meanwhile. Same rules: the change applies to the next generation.
      */
     private fun updateSettings(
         onDraft: (ConversationSettings) -> ConversationSettings,
         onRow: suspend (conversationId: String) -> Unit,
     ) {
+        // The draft takes the change on the caller's thread: ChatScreen saves it, and a save right after
+        // the call (the sheet closing into a navigation) must not run ahead of a coroutine that has not started.
+        if (_conversationId.value == null) draft.update(onDraft)
         scope.launch {
-            val id = draftMutex.withLock {
-                _conversationId.value ?: run {
-                    draft.update(onDraft)
-                    null
-                }
-            }
+            // A row created since is born from the draft read under the lock, which may predate the change above: apply it there too.
+            val id = draftMutex.withLock { _conversationId.value }
             if (id != null) onRow(id)
         }
     }
