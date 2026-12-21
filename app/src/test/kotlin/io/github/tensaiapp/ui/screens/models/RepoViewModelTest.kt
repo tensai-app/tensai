@@ -373,7 +373,8 @@ class RepoViewModelTest {
         assertEquals(RepoAction.NeedsToken(false), locked.state.value.action)
 
         val e = env(HfGate.Auto).apply { hasToken.value = true }
-        assertEquals(RepoAction.Download(q4.sizeBytes), loaded(e).state.value.action)
+        // The token is collected on its own coroutine: wait for it, loaded() only waits for the detail.
+        assertEquals(RepoAction.Download(q4.sizeBytes), loaded(e).await { it.hasToken }.action)
     }
 
     @Test
