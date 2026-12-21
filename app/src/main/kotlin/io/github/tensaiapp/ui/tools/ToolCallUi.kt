@@ -63,7 +63,8 @@ data class ToolLineSummary(val label: UiText, val status: LineStatus)
 /**
  * The line a group of consecutive calls collapses into (TEN-173):
  * - a call still running wins, with its running label ("Searching the web...");
- * - then a failure: "<tool> failed", for the first call that failed;
+ * - then a failure, only when every call failed: "<tool> failed", for the first of them (a group where some call went
+ *   through, like the one call past the per-turn limit, reads and counts without the failed ones; the timeline shows each call);
  * - then a refusal: "<tool> refused";
  * - then a stop: "Stopped";
  * - otherwise one call reads as its action ("Set a timer"), several calls with the same action as that action
@@ -73,8 +74,8 @@ fun toolLineSummary(calls: List<ToolCallUi>): ToolLineSummary {
     calls.firstOrNull { it.state == ToolCallState.Running }?.let {
         return ToolLineSummary(ToolUiCatalog.runningLabel(it.tool, it.argsJson), LineStatus.Running)
     }
-    calls.firstOrNull { it.state.failed }?.let {
-        return ToolLineSummary(UiText.of(R.string.tool_line_failed, ToolUiCatalog.name(it.tool)), LineStatus.Error)
+    if (calls.isNotEmpty() && calls.all { it.state.failed }) {
+        return ToolLineSummary(UiText.of(R.string.tool_line_failed, ToolUiCatalog.name(calls.first().tool)), LineStatus.Error)
     }
     calls.firstOrNull { it.state == ToolCallState.Refused }?.let {
         return ToolLineSummary(ToolUiCatalog.refusedLabel(it.tool), LineStatus.Refused)
@@ -82,11 +83,12 @@ fun toolLineSummary(calls: List<ToolCallUi>): ToolLineSummary {
     if (calls.any { it.state == ToolCallState.Stopped }) {
         return ToolLineSummary(UiText.of(R.string.tool_line_stopped), LineStatus.Stopped)
     }
-    val labels = calls.map { if (it.state == ToolCallState.Dismissed) ToolUiCatalog.dismissedLabel(it.tool) else ToolUiCatalog.doneLabel(it.tool, it.argsJson) }
+    val shown = calls.filterNot { it.state.failed }.ifEmpty { calls }
+    val labels = shown.map { if (it.state == ToolCallState.Dismissed) ToolUiCatalog.dismissedLabel(it.tool) else ToolUiCatalog.doneLabel(it.tool, it.argsJson) }
     val label = when {
-        calls.size == 1 -> labels.first()
-        labels.distinct().size == 1 -> UiText.of(R.string.tool_line_repeated, labels.first(), calls.size)
-        else -> UiText.Plural(R.plurals.tool_line_used_tools, listOf(calls.size))
+        shown.size == 1 -> labels.first()
+        labels.distinct().size == 1 -> UiText.of(R.string.tool_line_repeated, labels.first(), shown.size)
+        else -> UiText.Plural(R.plurals.tool_line_used_tools, listOf(shown.size))
     }
     return ToolLineSummary(label, LineStatus.Ok)
 }

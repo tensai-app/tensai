@@ -212,7 +212,7 @@ class ToolUiTest {
 
     @Test
     fun aFailureTintsTheLineAndNamesTheToolThatFailed() {
-        val failed = toolLineSummary(listOf(call("datetime"), call("web_search", ToolCallState.Timeout)))
+        val failed = toolLineSummary(listOf(call("web_search", ToolCallState.Timeout), call("web_search", ToolCallState.Error, id = "b")))
         val unknown = toolLineSummary(listOf(call("mystery", ToolCallState.Error)))
 
         assertEquals(
@@ -223,12 +223,33 @@ class ToolUiTest {
     }
 
     @Test
-    fun aRefusalIsTintedAsAWarningAndAFailureWinsOverIt() {
+    fun aGroupWithAnyCallThatWentThroughIsNotLabelledFailed() {
+        val searched = ToolUiCatalog.doneLabel("web_search", "{}")
+        val twoOk = toolLineSummary(listOf(call("web_search", id = "a"), call("web_search", id = "b"), call("web_search", ToolCallState.Error, id = "c")))
+        val fiveOk = toolLineSummary((1..5).map { call("web_search", id = "ok$it") } + call("web_search", ToolCallState.Error, id = "over"))
+        val mixedTools = toolLineSummary(listOf(call("datetime"), call("set_timer", ToolCallState.Timeout)))
+        val withDismissed = toolLineSummary(listOf(call("ask_user", ToolCallState.Dismissed), call("web_search", ToolCallState.Error)))
+
+        assertEquals(UiText.of(R.string.tool_line_repeated, searched, 2), twoOk.label)
+        assertEquals(UiText.of(R.string.tool_line_repeated, searched, 5), fiveOk.label)
+        assertEquals(LineStatus.Ok, fiveOk.status)
+        assertEquals(ToolUiCatalog.doneLabel("datetime", "{}"), mixedTools.label)
+        assertEquals(LineStatus.Ok, mixedTools.status)
+        assertEquals(ToolUiCatalog.dismissedLabel("ask_user"), withDismissed.label)
+    }
+
+    @Test
+    fun anEmptyGroupStillReadsAsUsedNoTools() {
+        assertEquals(UiText.Plural(R.plurals.tool_line_used_tools, listOf(0)), toolLineSummary(emptyList()).label)
+    }
+
+    @Test
+    fun aRefusalIsTintedAsAWarningAndAFailureOnlyWinsOverItWhenAlone() {
         val refused = toolLineSummary(listOf(call("memory", ToolCallState.Refused, args = """{"action":"forget","id":1}""")))
         val both = toolLineSummary(listOf(call("memory", ToolCallState.Refused), call("datetime", ToolCallState.Error)))
 
         assertEquals(ToolLineSummary(UiText.of(R.string.tool_line_refused, UiText.of(R.string.tool_name_memory)), LineStatus.Refused), refused)
-        assertEquals(LineStatus.Error, both.status)
+        assertEquals(LineStatus.Refused, both.status)
     }
 
     @Test
