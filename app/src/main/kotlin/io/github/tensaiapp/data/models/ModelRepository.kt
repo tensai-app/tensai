@@ -145,7 +145,7 @@ class ModelRepository(
      */
     suspend fun importModel(uri: Uri, onProgress: (Float) -> Unit): ModelEntity = withContext(Dispatchers.IO) {
         importer.import(
-            sourceName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf",
+            rawSourceName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "model.gguf",
             sourceSize = querySize(uri),
             freeBytes = { StatFs(modelsDir.absolutePath).availableBytes },
             openSource = {
@@ -167,7 +167,7 @@ class ModelRepository(
      */
     suspend fun registerDownload(part: File, fileName: String, origin: ModelOrigin? = null): RegisteredModel =
         withContext(Dispatchers.IO) {
-            importer.adopt(part, fileName.substringAfterLast('/'), origin)
+            importer.adopt(part, fileName, origin)
         }
 
     /**

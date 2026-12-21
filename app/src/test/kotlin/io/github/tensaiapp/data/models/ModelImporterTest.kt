@@ -862,6 +862,93 @@ class ModelImporterTest {
         }
     }
 
+    // ---- sanitized source names (a document provider picks the display name) ----
+
+    /** Imports [name] and returns what landed in [modelsDir]; fails if anything was written next to it. */
+    private fun importNamed(name: String): List<String> = runBlocking {
+        val escaped = File(modelsDir.parentFile, "x.gguf")
+        try {
+            importer.import(name, sourceSize = 8, plentyOfSpace, { ByteArrayInputStream(ByteArray(8)) }) {}
+            assertFalse("an import wrote outside models/", escaped.exists())
+            filesOnDisk()
+        } finally {
+            escaped.delete()
+        }
+    }
+
+    @Test
+    fun aParentTraversalNameStaysInsideTheModelsDir() {
+        assertEquals(listOf("x.gguf"), importNamed("../x.gguf"))
+    }
+
+    @Test
+    fun aNameWithDirectoriesKeepsOnlyItsLastSegment() {
+        assertEquals(listOf("b.gguf"), importNamed("a/b.gguf"))
+    }
+
+    @Test
+    fun aBackslashNameKeepsOnlyItsLastSegment() {
+        assertEquals(listOf("c.gguf"), importNamed("a\\c.gguf"))
+    }
+
+    @Test
+    fun anEmptyNameFallsBackToTheDefault() {
+        assertEquals(listOf("model.gguf"), importNamed(""))
+    }
+
+    @Test
+    fun aDotDotNameFallsBackToTheDefault() {
+        assertEquals(listOf("model.gguf"), importNamed(".."))
+    }
+
+    @Test
+    fun anAdoptedNameWithTraversalStaysInsideTheModelsDir() = runBlocking {
+        val escaped = File(modelsDir.parentFile, "x.gguf")
+        val part = File(modelsDir, "d.part").also { it.writeBytes(ByteArray(8)) }
+        try {
+            importer.adopt(part, "../x.gguf")
+            assertFalse("an adopt wrote outside models/", escaped.exists())
+            assertEquals(listOf("x.gguf"), filesOnDisk())
+        } finally {
+            escaped.delete()
+        }
+    }
+
+    @Test
+    fun aSymlinkedLeafPointingOutsideIsNeverWrittenThrough() {
+        val outside = File(modelsDir.parentFile, "tensai-outside-${System.nanoTime()}.gguf").also { it.writeText("keep") }
+        try {
+            Files.createSymbolicLink(File(modelsDir, "evil.gguf").toPath(), outside.toPath())
+            // Taken like any existing name: the import lands on the next suffix.
+            val names = importNamed("evil.gguf")
+            assertEquals("keep", outside.readText())
+            assertTrue(names.contains("evil-1.gguf"))
+        } finally {
+            outside.delete()
+        }
+    }
+
+    @Test
+    fun safeFileNameHandlesTheOddNames() {
+        val safe = ModelImporter::safeFileName
+        assertEquals("model.gguf", safe("   "))
+        assertEquals("model.gguf", safe("."))
+        assertEquals("model.gguf", safe("dir/"))
+        assertEquals("model.gguf", safe("a/.."))
+        assertEquals("ab.gguf", safe("a\u0000b\n.gguf"))
+        assertEquals("my model .gguf", safe("my model .gguf"))
+        assertEquals("trail.gguf  ", safe("trail.gguf  "))
+        val long = safe("a".repeat(500) + ".gguf")
+        assertEquals(200, long.length)
+        assertTrue(long.endsWith(".gguf"))
+        assertEquals(200, safe("b".repeat(500)).length)
+    }
+
+    @Test
+    fun anOrdinaryNameIsUnchanged() {
+        assertEquals(listOf("Qwen3-1.7B-Q4_K_M.gguf"), importNamed("Qwen3-1.7B-Q4_K_M.gguf"))
+    }
+
     private fun ggufInfo(paramCount: Long = 1_700_000_000, blockCount: Long = 28, template: String = "") = GgufInfo(
         architecture = "qwen3",
         name = "",

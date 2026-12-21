@@ -60,7 +60,8 @@ internal class ModelImporter(
     /**
      * Copies the source into [modelsDir] and persists a [ModelEntity] for it.
      *
-     * @param sourceName the source file's own name, used for the destination and for dedup.
+     * @param rawSourceName the source file's own name, used for the destination and for dedup. A
+     *   document provider chooses it, so it goes through [safeFileName] first.
      * @param sourceSize the source's size if its content provider reports one, `null` otherwise —
      *   which is what moves both the dedup check and the free-space check around (see below).
      * @param freeBytes free space on the volume, read lazily because it is only consulted when
@@ -72,12 +73,13 @@ internal class ModelImporter(
      * failure, which would leave the coroutine that was cancelled believing it merely failed.
      */
     suspend fun import(
-        sourceName: String,
+        rawSourceName: String,
         sourceSize: Long?,
         freeBytes: () -> Long,
         openSource: () -> InputStream,
         onProgress: (Float) -> Unit,
     ): ModelEntity {
+        val sourceName = safeFileName(rawSourceName)
         var relink: ModelEntity? = null
         if (sourceSize != null) {
             when (val match = match(sourceName, sourceSize)) {
@@ -155,11 +157,12 @@ internal class ModelImporter(
      * rename deletes the destination. A row whose file went missing is relinked, so re-downloading
      * a "File missing" model keeps its id and its sessions.
      *
-     * @param sourceName the name to give it (the Hub's file name without directories).
+     * @param rawSourceName the name to give it (the Hub's file name), reduced by [safeFileName].
      * @param origin where it came from (TEN-142), stored on the row; a relinked row has its origin
      *   overwritten by it.
      */
-    suspend fun adopt(partFile: File, sourceName: String, origin: ModelOrigin? = null): RegisteredModel {
+    suspend fun adopt(partFile: File, rawSourceName: String, origin: ModelOrigin? = null): RegisteredModel {
+        val sourceName = safeFileName(rawSourceName)
         val size = partFile.length()
         var relink: ModelEntity? = null
         when (val match = match(sourceName, size)) {
@@ -401,12 +404,19 @@ internal class ModelImporter(
         val base = sourceName.removeSuffix(".gguf")
         var candidate = File(modelsDir, sourceName)
         var suffix = 0
-        while (!synchronized(claimed) { candidate.createNewFile().also { if (it) claimed += candidate.name } }) {
+        // A candidate whose canonical parent is not [modelsDir] (a symlink leaf pointing out) is
+        // taken like an existing file: never written through, the next suffix is tried.
+        while (!synchronized(claimed) {
+                candidate.isDirectChildOfModelsDir() && candidate.createNewFile().also { if (it) claimed += candidate.name }
+            }
+        ) {
             suffix++
             candidate = File(modelsDir, "$base-$suffix.gguf")
         }
         return candidate
     }
+
+    private fun File.isDirectChildOfModelsDir() = canonicalFile.parentFile == modelsDir.canonicalFile
 
     /** Streams the source into [destFile], reporting real bytes-copied progress. */
     private suspend fun copyInto(
@@ -445,5 +455,26 @@ internal class ModelImporter(
 
         /** An import being copied. Not `.part`: those are download rows', swept by `DownloadManager.reconcile`. */
         const val IMPORT_SUFFIX = ".import"
+
+        private const val DEFAULT_NAME = "model.gguf"
+
+        private const val MAX_NAME_LENGTH = 200
+
+        /**
+         * Reduces a name a content provider or the Hub reported to a plain file name: control
+         * characters (NUL included) are dropped, only the last segment after `/` or `\` survives,
+         * it is capped at [MAX_NAME_LENGTH] characters keeping a `.gguf` suffix, and an empty
+         * (whitespace-only counts), `.` or `..` result becomes [DEFAULT_NAME]. Otherwise the name
+         * is kept as is, spaces included, so it still matches the row of an earlier import.
+         * Without it a provider returning `../x.gguf` would write outside [modelsDir].
+         */
+        fun safeFileName(raw: String): String {
+            val name = raw.filterNot { it.isISOControl() }.substringAfterLast('/').substringAfterLast('\\')
+            if (name.isBlank() || name == "." || name == "..") return DEFAULT_NAME
+            if (name.length <= MAX_NAME_LENGTH) return name
+            return if (name.endsWith(GGUF_EXT)) name.take(MAX_NAME_LENGTH - GGUF_EXT.length) + GGUF_EXT else name.take(MAX_NAME_LENGTH)
+        }
+
+        private const val GGUF_EXT = ".gguf"
     }
 }
