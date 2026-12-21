@@ -35,6 +35,7 @@ import io.github.tensaiapp.data.models.ModelEntity
 import io.github.tensaiapp.data.models.ModelRepository
 import io.github.tensaiapp.data.session.SessionDao
 import io.github.tensaiapp.data.session.SessionEntity
+import io.github.tensaiapp.data.session.SaveResult
 import io.github.tensaiapp.data.session.SessionRepository
 import io.github.tensaiapp.engine.ChatMessage
 import io.github.tensaiapp.engine.DecodeEvent
@@ -1021,6 +1022,70 @@ class ChatViewModelTest {
         assertEquals("hi", reply.content)
         assertEquals(StopReason.Complete.name, reply.stopReason)
         assertEquals(listOf("hi"), engine.lastRequest!!.messages.map { it.content })
+    }
+
+    /**
+     * A regenerated reply that ends on the token count the saved state has (a reply cut at max tokens) is
+     * different history under the same count: the next save must write, not report Unchanged.
+     */
+    @Test
+    fun savingAfterARegenerateWritesEvenWhenTheTokenCountIsTheSame() = runBlocking {
+        loadFakeModel()
+        // The live count held where the first save recorded it, as a regenerate that ends on the same total would.
+        sessionRepository = SessionRepository(
+            dao = sessionDao,
+            storageRoot = storageRoot,
+            currentTokenCount = { TOKENS_PER_TURN },
+        )
+        val conversation = chatRepository.createConversation(modelId = null)
+        val viewModel = newViewModel(conversation)
+        viewModel.send("hi")
+        awaitAssistantReply(conversation, expectedCount = 2)
+        assertTrue("precondition: the first save writes", saveActive() is SaveResult.Saved)
+        assertTrue("precondition: a second one with nothing new is skipped", saveActive() is SaveResult.Unchanged)
+
+        viewModel.regenerate()
+        awaitAssistantReply(conversation, expectedCount = 2)
+
+        assertTrue("the regenerated history is not what is on disk", saveActive() is SaveResult.Saved)
+    }
+
+    /**
+     * A save landing after a regenerate deleted the old reply and before the new one is generated (onStop, a
+     * conversation switch) dumps the old cache. It must not use up the rewrite mark: the new reply, at the same
+     * count again, is still not what is on disk.
+     */
+    @Test
+    fun aSaveBetweenTheRegenerateDeleteAndTheNewReplyDoesNotHideTheRewrite() = runBlocking {
+        loadFakeModel()
+        sessionRepository = SessionRepository(
+            dao = sessionDao,
+            storageRoot = storageRoot,
+            currentTokenCount = { TOKENS_PER_TURN },
+        )
+        val conversation = chatRepository.createConversation(modelId = null)
+        val viewModel = newViewModel(conversation)
+        viewModel.send("hi")
+        awaitAssistantReply(conversation, expectedCount = 2)
+        assertTrue("precondition: the first save writes", saveActive() is SaveResult.Saved)
+
+        var saveInTheWindow: SaveResult? = null
+        chatDao.afterNextDeleteMessage = { saveInTheWindow = saveActive() }
+        viewModel.regenerate()
+        awaitAssistantReply(conversation, expectedCount = 2)
+
+        assertTrue("the window save dumps the old cache", saveInTheWindow is SaveResult.Saved)
+        assertTrue("the new reply is not what is on disk", saveActive() is SaveResult.Saved)
+    }
+
+    private suspend fun saveActive(): SaveResult {
+        val active = ActiveSessionTracker.current.value!!
+        return sessionRepository.save(
+            active.conversationId,
+            active.key,
+            ownsCache = { ActiveSessionTracker.current.value == active },
+            saveOnEngine = inferenceQueue::saveSession,
+        )
     }
 
     /**
@@ -3623,11 +3688,18 @@ class ChatViewModelTest {
             messagesFlow.value = messages.mapValues { it.value.toList() }
         }
 
+        /** Runs once after the next [deleteMessage]: what happens between a regenerate's delete and its generation. */
+        var afterNextDeleteMessage: (suspend () -> Unit)? = null
+
         override suspend fun deleteMessage(id: String) {
             for (list in messages.values) {
                 if (list.removeIf { it.id == id }) break
             }
             messagesFlow.value = messages.mapValues { it.value.toList() }
+            afterNextDeleteMessage?.let { hook ->
+                afterNextDeleteMessage = null
+                hook()
+            }
         }
 
         override suspend fun deleteConversationById(id: String) {

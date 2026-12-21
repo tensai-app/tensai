@@ -2,6 +2,7 @@ package io.github.tensaiapp.data.session
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -207,6 +208,25 @@ class SessionRepository(
     /** Numbers each [save]'s temp file, see [commitMutex]'s KDoc. */
     private val tempSequence = AtomicLong(0)
 
+    /**
+     * Conversations whose history was rewritten since their session was last written, see
+     * [markHistoryRewritten]. The value numbers the mark, so a [save] only clears the one it saw.
+     */
+    private val rewritten = ConcurrentHashMap<String, Long>()
+    private val rewriteSequence = AtomicLong(0)
+
+    /**
+     * Records that [conversationId]'s history was rewritten (a reply regenerated, TEN-182): the KV cache
+     * is about to hold different tokens than its saved state, and may still hold as many. The next [save]
+     * skips the [SaveResult.Unchanged] shortcut, which only compares counts, and writes. In memory on
+     * purpose: the cache this guards is in memory too, a restart restores the file and starts clean.
+     * Settings changes (system prompt, Tools switch, sampling) are deliberately not marked: they do not touch
+     * the KV cache, and the next send grows the count.
+     */
+    fun markHistoryRewritten(conversationId: String) {
+        rewritten[conversationId] = rewriteSequence.incrementAndGet()
+    }
+
     /** Every persisted session, most recently accessed first — feeds Settings > Storage (TEN-38). */
     fun observeSessions(): Flow<List<SessionEntity>> = dao.observeAll()
 
@@ -224,7 +244,8 @@ class SessionRepository(
      *   [currentTokenCount] reports the same token count already on record for it, [saveOnEngine]
      *   is never even called — same [key] means [saveOnEngine] would deterministically re-serialize
      *   the same KV cache into the same bytes, so the token count alone (an atomic read, no I/O) is
-     *   enough to know the write would be a no-op. Checked *before* [saveOnEngine] specifically so
+     *   enough to know the write would be a no-op, unless [markHistoryRewritten] said the history changed
+     *   since (a rewrite can leave the count where it was). Checked *before* [saveOnEngine] specifically so
      *   the expensive part (the actual state dump) is the part that gets skipped, not just the
      *   rename/DB-write after paying for it.
      * - **NothingToSave**: if [saveOnEngine] itself reports `0` tokens (an empty KV cache — e.g.
@@ -278,7 +299,8 @@ class SessionRepository(
         val (epochAtStart, existingBeforeSave) = commitMutex.withLock {
             purgeEpoch.get() to dao.getByConversation(conversationId)
         }
-        if (existingBeforeSave != null &&
+        val rewriteMark = rewritten[conversationId]
+        if (existingBeforeSave != null && rewriteMark == null &&
             existingBeforeSave.modelId == key.modelId &&
             existingBeforeSave.nCtx == key.nCtx &&
             existingBeforeSave.kvCacheType == key.kvCacheType.name &&
@@ -380,6 +402,7 @@ class SessionRepository(
                         lastAccessedAt = now,
                     ),
                 )
+                if (rewriteMark != null) rewritten.remove(conversationId, rewriteMark)
                 evictLocked(SessionStoragePolicy.evictionPlan(dao.allSessions(), justWritten = conversationId))
                 SaveResult.Saved(tokenCount, sizeBytes)
             }
@@ -483,6 +506,7 @@ class SessionRepository(
     /** Deletes [conversationId]'s session (file + row), if any. No-op if it doesn't exist. */
     suspend fun delete(conversationId: String) {
         commitMutex.withLock {
+            rewritten.remove(conversationId)
             val entity = dao.getByConversation(conversationId) ?: return@withLock
             File(entity.filePath).delete()
             dao.delete(conversationId)
@@ -500,6 +524,7 @@ class SessionRepository(
         for (row in rows) {
             File(row.filePath).delete()
             dao.delete(row.conversationId)
+            rewritten.remove(row.conversationId)
         }
         rows.size
     }
@@ -534,6 +559,7 @@ class SessionRepository(
      */
     suspend fun purgeAll(): PurgeReport = commitMutex.withLock {
         purgeEpoch.incrementAndGet()
+        rewritten.clear()
 
         val rows = dao.allSessions()
         var freedBytes = 0L

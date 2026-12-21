@@ -453,6 +453,45 @@ class SessionRepositoryTest {
         assertTrue("a different key means a different save even at the same token count", result is SaveResult.Saved)
     }
 
+    @Test
+    fun saveWritesAfterTheHistoryWasRewrittenEvenAtTheSameTokenCount() = runBlocking {
+        val repo = SessionRepository(dao, storageRoot, currentTokenCount = { 10 })
+        repo.save("c1", key) { path -> File(path).writeText("first reply"); SessionSaveOutcome.Wrote(10) }
+
+        repo.markHistoryRewritten("c1")
+        val result = repo.save("c1", key) { path -> File(path).writeText("regenerated"); SessionSaveOutcome.Wrote(10) }
+
+        assertTrue("same count, different history: must write", result is SaveResult.Saved)
+        assertEquals("regenerated", File(dao.getByConversation("c1")!!.filePath).readText())
+    }
+
+    @Test
+    fun aSaveClearsTheRewriteMarkSoTheNextOneIsUnchangedAgain() = runBlocking {
+        val repo = SessionRepository(dao, storageRoot, currentTokenCount = { 10 })
+        repo.save("c1", key) { path -> File(path).writeText("first"); SessionSaveOutcome.Wrote(10) }
+        repo.markHistoryRewritten("c1")
+        repo.save("c1", key) { path -> File(path).writeText("second"); SessionSaveOutcome.Wrote(10) }
+
+        val result = repo.save("c1", key) { path -> File(path).writeText("third"); SessionSaveOutcome.Wrote(10) }
+
+        assertEquals(SaveResult.Unchanged(10, 6L), result)
+    }
+
+    @Test
+    fun aRewriteMarkedDuringADumpSurvivesThatSave() = runBlocking {
+        val repo = SessionRepository(dao, storageRoot, currentTokenCount = { 10 })
+        repo.save("c1", key) { path -> File(path).writeText("first"); SessionSaveOutcome.Wrote(10) }
+        repo.markHistoryRewritten("c1")
+        repo.save("c1", key) { path ->
+            repo.markHistoryRewritten("c1")
+            File(path).writeText("second"); SessionSaveOutcome.Wrote(10)
+        }
+
+        val result = repo.save("c1", key) { path -> File(path).writeText("third"); SessionSaveOutcome.Wrote(10) }
+
+        assertTrue("the second rewrite landed after that dump started", result is SaveResult.Saved)
+    }
+
     // ---- prune to storage policy (TEN-62: LRU-2) ----
 
     @Test

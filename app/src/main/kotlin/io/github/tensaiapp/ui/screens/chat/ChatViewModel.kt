@@ -949,11 +949,19 @@ class ChatViewModel(
         warmUpJob?.cancel()
         generationJob = scope.launch {
             asTurn(conversationId) { turn ->
-                // The whole last turn: with tools it is replies and tool results, not one assistant message.
-                chatRepository.observeMessages(conversationId).first()
-                    .takeLastWhile { it.role == "assistant" || it.role == "tool" }
-                    .forEach { chatRepository.deleteMessage(it.id) }
-                generateReply(conversationId, turn)
+                // The new reply may end on the token count the saved state has: that save must not pass as unchanged.
+                // Marked again once it is over: a save in between (nothing stops one before the generation
+                // starts) dumps the old cache and clears the first mark.
+                sessionRepository.markHistoryRewritten(conversationId)
+                try {
+                    // The whole last turn: with tools it is replies and tool results, not one assistant message.
+                    chatRepository.observeMessages(conversationId).first()
+                        .takeLastWhile { it.role == "assistant" || it.role == "tool" }
+                        .forEach { chatRepository.deleteMessage(it.id) }
+                    generateReply(conversationId, turn)
+                } finally {
+                    sessionRepository.markHistoryRewritten(conversationId)
+                }
             }
         }
     }
