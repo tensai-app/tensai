@@ -170,11 +170,11 @@ class AgentRuntime(
      * tools on every turn.
      */
     fun run(request: DecodeRequest, generator: ReplyGenerator, system: ((Set<String>) -> String?)? = null): Flow<AgentEvent> = flow {
-        emit(AgentEvent.TurnStarted)
         val firstTurn = request.messages.none { it.role == MessageRole.Assistant }
         val asked = request.messages.lastOrNull { it.role == MessageRole.User }?.let { MemoryContext.withoutBlock(it.content) }
         val creative = toolPolicy.creativeWithoutTools && firstTurn && asked != null && CreativeRequest.matches(asked)
         val tools = if (creative) emptyList() else registry.active()
+        emit(AgentEvent.TurnStarted(tools.map { it.name }))
         val definitions = tools.map { ToolDefinition(it.name, it.description, it.parametersSchema) }
         val turnId = UUID.randomUUID().toString().take(8)
         val usedIds = HashSet<String>()
@@ -220,7 +220,7 @@ class AgentRuntime(
             val turn = reply.turn?.let { bareCall(it, tools) ?: it }
             // A forced reply makes no call, but a small model may still write one as text the engine did not parse (TEN-228):
             // only its prose is the answer, whoever reads the event.
-            val content = turn?.content?.let { if (forced) withoutToolCallMarkup(it) else it }
+            val content = turn?.content?.let { if (forced) withoutToolCallMarkup(it, tools.map(Tool::name)) else it }
             val calls = if (forced || askedAgain || turn == null) emptyList() else uniqueIds(turn.toolCalls, turnId, index, usedIds)
             // Not a reply whose calls were dropped past the limit (that model wanted more tools, it did not end on nothing),
             // nor one the parser rejected: its prose may be in the stream, and the chat keeps it.

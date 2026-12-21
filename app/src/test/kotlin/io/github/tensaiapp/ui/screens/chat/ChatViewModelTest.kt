@@ -1844,6 +1844,81 @@ class ChatViewModelTest {
         assertEquals(toolFallbackMessage(java.util.Locale.getDefault().language, refused = true), chatDao.observeMessages(id).first().last().content)
     }
 
+    /**
+     * TEN-225: a reply with one call that went through and one that was refused is not a refusal: the fallback
+     * reads the whole reply, not its last call.
+     */
+    @Test
+    fun aReplyWithOneOkAndOneRefusedCallDoesNotReadAsRefused() = runBlocking {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(Noter(), eraser())), gate = ConfirmationGate { _, _ -> false })
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += toolCallsReply(ToolCall("c1", "note", "{}"), ToolCall("c2", "erase", """{"id":1}"""))
+        engine.scriptQueue += answerReply("")
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("note it and erase fact 1")
+        awaitGeneration()
+
+        assertEquals(listOf("ok", "refused"), chatDao.toolCalls.map { it.status })
+        assertEquals(toolFallbackMessage(java.util.Locale.getDefault().language), chatDao.observeMessages(id).first().last().content)
+    }
+
+    /** TEN-225: a reply whose every call was refused still reads as refused. */
+    @Test
+    fun aReplyWithOnlyRefusedCallsReadsAsRefused() = runBlocking {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(eraser())), gate = ConfirmationGate { _, _ -> false })
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""), ToolCall("c2", "erase", """{"id":2}"""))
+        engine.scriptQueue += answerReply("")
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("erase facts 1 and 2")
+        awaitGeneration()
+
+        assertEquals(toolFallbackMessage(java.util.Locale.getDefault().language, refused = true), chatDao.observeMessages(id).first().last().content)
+    }
+
+    /** TEN-225: a call written as text the engine did not parse never reaches a throttled write while it streams. */
+    @Test
+    fun aWrittenCallIsNotShownWhileItStreams() = runBlocking {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(DateTimeTool())))
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += listOf(
+            DecodeEvent.Token("Sure. <tool_call >"),
+            DecodeEvent.Parsed(content = "Sure. <tool_call >", reasoning = null),
+            DecodeEvent.Token("{\"name\": \"datetime\"}"),
+            DecodeEvent.Parsed(content = "Sure. <tool_call >{\"name\": \"datetime\"}", reasoning = null),
+            DecodeEvent.ToolTurn("Sure. <tool_call >{\"name\": \"datetime\"}", null, emptyList(), toolsIgnored = false, toolParseFailed = false, truncated = false),
+        )
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("hi")
+        awaitGeneration()
+
+        assertTrue("a write held the markup: ${chatDao.writtenContents}", chatDao.writtenContents.none { it.contains("tool_call") })
+        assertTrue("the prose was written: ${chatDao.writtenContents}", chatDao.writtenContents.any { it == "Sure." })
+        assertEquals("Sure.", chatDao.observeMessages(id).first().last().content)
+    }
+
+    /** TEN-225: the prose before a call is shown as it streams, with no wait. */
+    @Test
+    fun theProseBeforeAWrittenCallStreamsAsItIs() = runBlocking {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(DateTimeTool())))
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += listOf(
+            DecodeEvent.Token("Sure, one [note(1)] moment."),
+            DecodeEvent.Parsed(content = "Sure, one [note(1)] moment.", reasoning = null),
+            DecodeEvent.ToolTurn("Sure, one [note(1)] moment.", null, emptyList(), toolsIgnored = false, toolParseFailed = false, truncated = false),
+        )
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("hi")
+        awaitGeneration()
+
+        assertTrue(chatDao.writtenContents.any { it == "Sure, one [note(1)] moment." })
+        assertEquals("Sure, one [note(1)] moment.", chatDao.observeMessages(id).first().last().content)
+    }
+
     /** TEN-221: an answer with a stray call written after its prose keeps the prose only. */
     @Test
     fun aStrayCallAfterTheAnswerKeepsOnlyTheProse() = runBlocking {
@@ -1879,6 +1954,26 @@ class ChatViewModelTest {
         val reply = chatDao.observeMessages(id).first().last()
         assertEquals("Sure.", reply.content)
         assertEquals(StopReason.Cancelled.name, reply.stopReason)
+    }
+
+    /** TEN-225: a reply cut inside a bare call, or at the start of a tagged one, stores no markup, as the stream showed none. */
+    @Test
+    fun aReplyStoppedInsideABareCallOrAnOpenerKeepsOnlyTheProse() = runBlocking {
+        for (written in listOf("Sure. [datetime(zone=\"To", "Sure. <tool_c", "Sure. [datet")) {
+            agentRuntime = AgentRuntime(ToolRegistry(listOf(DateTimeTool())))
+            loadFakeModel(supportsTools = true)
+            engine.scriptedEvents = listOf(DecodeEvent.Token(written), DecodeEvent.Parsed(content = written, reasoning = null))
+            engine.hangBeforeTerminal = true
+            val id = chatRepository.createConversation(modelId = null)
+            val viewModel = newViewModel(id)
+
+            viewModel.send("what time is it?")
+            awaitStreamingReply(id)
+            viewModel.stop()
+            awaitGeneration()
+
+            assertEquals(written, "Sure.", chatDao.observeMessages(id).first().last().content)
+        }
     }
 
     /** TEN-204's reply: the model reasoned, then ended its turn with nothing outside the think tags. */
@@ -2786,6 +2881,15 @@ class ChatViewModelTest {
     }
 
     private fun eraser() = Eraser()
+
+    /** A tool that always goes through and has no fallback answer of its own. */
+    private class Noter : Tool {
+        override val name = "note"
+        override val description = "keeps a note"
+        override val parametersSchema = """{"type":"object","properties":{}}"""
+        override val tier = ToolTier.Local
+        override suspend fun execute(argsJson: String): ToolResult = ToolResult.ok("noted")
+    }
 
     /** A reply that ended with [stopReason] after [tokens] tokens, as the engine would report it. */
     private fun finishedReply(tokens: Int, stopReason: StopReason = StopReason.Complete) = listOf(

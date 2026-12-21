@@ -191,7 +191,7 @@ class AgentRuntimeTest {
         assertEquals(1, gen.requests.size)
         assertEquals(listOf("echo"), gen.requests[0].tools.map { it.name })
         assertEquals(ToolChoice.Auto, gen.requests[0].toolChoice)
-        assertEquals(AgentEvent.TurnStarted, events.first())
+        assertEquals(AgentEvent.TurnStarted(listOf("echo")), events.first())
         assertEquals(AgentEvent.Done, events.last())
         assertTrue(events.contains(AgentEvent.Token("hello")))
         assertTrue(events.outcomes().isEmpty())
@@ -415,6 +415,20 @@ class AgentRuntimeTest {
         assertTrue(last.writtenCallText!!.contains("<tool_call>"))
         assertTrue(last.calls.isEmpty())
         assertEquals(AgentEvent.Done, events.last())
+    }
+
+    /** TEN-225: LFM's bare `[name(args)]`, a registered tool's name, is a written call in the forced reply too. */
+    @Test
+    fun aBareLfmCallInTheForcedReplyIsNotTheAnswer() = runBlocking {
+        val block = """[echo(text="x")]"""
+        val gen = ScriptedGenerator(reply(calls = (1..5).map { call("c$it") }), reply(block), reply(block))
+
+        val events = runtime(FakeTool()).run(userTurn, gen).toList()
+
+        val last = events.filterIsInstance<AgentEvent.ReplyFinished>().last()
+        assertEquals("", last.content)
+        assertEquals(block, last.writtenCallText)
+        assertTrue(last.calls.isEmpty())
     }
 
     @Test

@@ -70,8 +70,8 @@ data class ToolCallOutcome(
  * cancelled (Stop), which ends it with the cancellation.
  */
 sealed interface AgentEvent {
-    /** The turn began. */
-    data object TurnStarted : AgentEvent
+    /** The turn began, with [toolNames] the tools it offers (none for a creative first turn). */
+    data class TurnStarted(val toolNames: List<String> = emptyList()) : AgentEvent
 
     /** A reply (one generation) began. [index] counts from 0 within the turn. */
     data class ReplyStarted(val index: Int) : AgentEvent

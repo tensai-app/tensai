@@ -73,4 +73,158 @@ class WithoutToolCallMarkupTest {
     fun aBareMentionOutsideBackticksIsTakenForACall() {
         assertEquals("Llama uses", withoutToolCallMarkup("Llama uses <function=name> tags."))
     }
+
+    /** TEN-225: a tag with a space or an attribute is a tag all the same. */
+    @Test
+    fun aToolCallTagWithASpaceIsStripped() {
+        assertEquals("Sure.", withoutToolCallMarkup("Sure. <tool_call >{\"name\": \"x\", \"arguments\": {}}</tool_call >"))
+        assertEquals("Sure.", withoutToolCallMarkup("Sure. <tool_call id=\"1\">{\"name\": \"x\"}"))
+    }
+
+    @Test
+    fun aFunctionTagWithAnAttributeIsStripped() {
+        assertEquals("Sure.", withoutToolCallMarkup("Sure. <function name=\"weather\">{\"city\": \"Lyon\"}</function>", listOf("weather")))
+        assertEquals("Sure.", withoutToolCallMarkup("Sure. <function name=\"weather\">{\"city\": \"Ly", listOf("weather")))
+        // Not a tool of the turn: markup of some other kind.
+        val other = "Sure. <function name=\"other\">x"
+        assertEquals(other, withoutToolCallMarkup(other, listOf("weather")))
+    }
+
+    @Test
+    fun anInvokeBlockIsStripped() {
+        val call = "<function_calls>\n<invoke name=\"weather\">\n<parameter name=\"city\">Lyon</parameter>\n</invoke>\n</function_calls>"
+        assertEquals("Checking.", withoutToolCallMarkup("Checking.\n$call"))
+        assertEquals("Checking.", withoutToolCallMarkup("Checking.\n<invoke name=\"weather\">\n<parameter name=\"city\">Lyon</parameter>\n</invoke>", listOf("weather")))
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. <invoke name=\"weather\"><parameter name=\"city\">Ly", listOf("weather")))
+    }
+
+    @Test
+    fun aMistralCallIsStripped() {
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. [TOOL_CALLS][{\"name\": \"weather\", \"arguments\": {\"city\": \"Lyon\"}}]"))
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. [TOOL_CALLS] [{\"name\": \"wea"))
+    }
+
+    @Test
+    fun aLlamaPythonTagCallIsStripped() {
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. <|python_tag|>{\"name\": \"weather\", \"parameters\": {\"city\": \"Lyon\"}}<|eom_id|>"))
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. <|python_tag|>weather.call(city=\"Ly"))
+    }
+
+    /** LFM's `[name(args)]` without its markers is a call only for a tool the turn offers. */
+    @Test
+    fun aBareLfmCallOfARegisteredToolIsStripped() {
+        val tools = listOf("weather", "send_sms")
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. [weather(city=\"Lyon\")]", tools))
+        assertEquals("", withoutToolCallMarkup("[weather(city=\"Lyon\"), send_sms(to=\"1\", body=\"hi (x)\")]", tools))
+        assertEquals("Checking.", withoutToolCallMarkup("Checking. [weather(city=\"Ly", tools, streaming = true))
+    }
+
+    @Test
+    fun aBareBracketOfAnUnregisteredNameStays() {
+        val text = "See [note(1)] and [weather] below."
+        assertEquals(text, withoutToolCallMarkup(text, listOf("weather")))
+        assertEquals(text, withoutToolCallMarkup(text))
+    }
+
+    @Test
+    fun aBareCallInCodeStays() {
+        val text = "The format is `[weather(city=\"Lyon\")]`, or:\n```\n[weather(city=\"Lyon\")]\n```"
+        assertEquals(text, withoutToolCallMarkup(text, listOf("weather")))
+    }
+
+    @Test
+    fun aTagWithAnAttributeInCodeStays() {
+        val text = "Write `<function name=\"x\">` like so."
+        assertEquals(text, withoutToolCallMarkup(text))
+    }
+
+    @Test
+    fun functionsAndInvokersInProseAreNotTags() {
+        val text = "Use <functions> or <invoker> as names."
+        assertEquals(text, withoutToolCallMarkup(text))
+    }
+
+    /** An XML answer is not a call: `<invoke>` of a name that is no tool, `<parameter>` outside a block. */
+    @Test
+    fun xmlInAnAnswerStays() {
+        val text = "Config:\n<invoke name=\"deploy\"><parameter name=\"env\">prod</parameter></invoke>\nand <parameter> alone."
+        assertEquals(text, withoutToolCallMarkup(text, listOf("weather")))
+        assertEquals(text, withoutToolCallMarkup(text))
+    }
+
+    @Test
+    fun aBackticksInsideACallDoNotSplitIt() {
+        assertEquals("Ok.", withoutToolCallMarkup("Ok. <tool_call>{\"name\": \"send_sms\", \"arguments\": {\"body\": \"run `ls` now\"}}</tool_call>"))
+        assertEquals("Ok.", withoutToolCallMarkup("Ok. <|python_tag|>{\"body\": \"```\nls\n```\"}<|eom_id|>"))
+        assertEquals("Ok.", withoutToolCallMarkup("Ok. [TOOL_CALLS][{\"arguments\": {\"body\": \"a `b` c\"}}]"))
+        assertEquals("Ok.", withoutToolCallMarkup("Ok. [send_sms(body=\"run `ls` now\")]", listOf("send_sms")))
+    }
+
+    @Test
+    fun aSpanBeforeACallStaysAndTheCallGoes() {
+        assertEquals("Use `ls`. Done.", withoutToolCallMarkup("Use `ls`. <tool_call>x</tool_call> Done."))
+    }
+
+    @Test
+    fun theMistralMarkerIsCaseSensitive() {
+        val text = "The [tool_calls] field lists them."
+        assertEquals(text, withoutToolCallMarkup(text))
+    }
+
+    @Test
+    fun linksAndNumbersInBracketsStayWhateverTheTools() {
+        val text = "See [web_search](https://x.org), [1] and [1](x), or [web_search] itself."
+        assertEquals(text, withoutToolCallMarkup(text, listOf("web_search")))
+    }
+
+    @Test
+    fun anUnclosedBareCallStaysInTheFinalTextAndGoesWhileStreaming() {
+        val text = "Use [weather(city to ask."
+        assertEquals(text, withoutToolCallMarkup(text, listOf("weather")))
+        assertEquals("Use", withoutToolCallMarkup(text, listOf("weather"), streaming = true))
+    }
+
+    /** A `)]` inside a string argument ends a bare call early: the tail stays. */
+    @Test
+    fun aBareCallEndsAtTheFirstClosingBracket() {
+        assertEquals("""x")] tail""", withoutToolCallMarkup("""[weather(q="a)] x")] tail""", listOf("weather")))
+        assertEquals("then", withoutToolCallMarkup("[a(x=1)] then [b(y=2)]", listOf("a", "b")))
+    }
+
+    @Test
+    fun anEotIdTerminatorIsDropped() {
+        assertEquals("Hi.", withoutToolCallMarkup("Hi.<|eot_id|>"))
+    }
+
+    @Test
+    fun onlyTheGapOfACallIsNormalised() {
+        assertEquals("a  b\n\n\n\nc d", withoutToolCallMarkup("a  b\n\n\n\nc  <tool_call>x</tool_call>  d"))
+    }
+
+    /** While streaming, a start of a call that is not complete yet is not shown. */
+    @Test
+    fun aPartialOpenerIsCutWhileStreaming() {
+        val tools = listOf("weather")
+        for (tail in listOf(
+            "<", "<to", "<tool_call", "<tool_call id=\"1", "<function=web_sea", "<function", "<function name=\"we", "<invoke name=\"we",
+            "<|python_tag", "<|tool_call_st", "<function_calls", "[", "[TOOL_C", "[TOOL_CALLS", "[weat", "[weather", "[ weat",
+        )) {
+            assertEquals("tail $tail", "Sure.", withoutToolCallMarkup("Sure. $tail", tools, streaming = true))
+        }
+    }
+
+    @Test
+    fun aPartialOpenerIsShownOnceItIsProse() {
+        val tools = listOf("weather")
+        for (text in listOf("a < b", "Use <functions", "See [note", "A [TOOL] x", "<b>bold</b>", "Done [1]")) {
+            assertEquals(text, withoutToolCallMarkup(text, tools, streaming = true))
+        }
+        assertEquals("Write `<tool_c", withoutToolCallMarkup("Write `<tool_c", tools, streaming = true))
+        assertEquals("```\n[TOOL_C", withoutToolCallMarkup("```\n[TOOL_C", tools, streaming = true))
+    }
+
+    @Test
+    fun aPartialOpenerIsKeptInTheFinalText() {
+        assertEquals("Sure. <tool_c", withoutToolCallMarkup("Sure. <tool_c", listOf("weather")))
+    }
 }

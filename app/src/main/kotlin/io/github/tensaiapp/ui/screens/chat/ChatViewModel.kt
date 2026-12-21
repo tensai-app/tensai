@@ -1834,16 +1834,20 @@ class ChatViewModel(
         var wrotePlaceholders = false
         // The engine reported a call (of any name) for the open reply, see the parse-failure rescue below.
         var sawCallName = false
-        // The turn's last call, when it ended ok: what an answer that never came falls back on (TEN-204).
+        // The last call of the last reply with calls that ended ok: what an answer that never came falls back on (TEN-204).
         var lastOk: ToolCallOutcome? = null
-        // The turn's last call was refused: that fallback says so (TEN-221).
-        var lastRefused = false
+        // The calls of the last reply that made any, and how many of them were refused (TEN-225): the fallback reads the
+        // reply, not its last call. Refused when none went through, said so (TEN-221).
+        var replyCalls = 0
+        var replyRefused = 0
+        // The tools the turn offers, what a call written as text is told from prose by.
+        var toolNames = emptyList<String>()
 
         suspend fun persistThrottled() {
             val now = System.currentTimeMillis()
             val id = openReplyId ?: return
             if (now - lastPersistAt >= StreamPersistIntervalMs) {
-                chatRepository.updateAssistantMessage(id, parser.content, parser.thinking)
+                chatRepository.updateAssistantMessage(id, withoutToolCallMarkup(parser.content, toolNames, streaming = true), parser.thinking)
                 lastPersistAt = now
             }
         }
@@ -1868,7 +1872,7 @@ class ChatViewModel(
         try {
             agentRuntime.run(request, ownedGenerator(conversationId, stopSignal), system).collect { event ->
                 when (event) {
-                    AgentEvent.TurnStarted -> Unit
+                    is AgentEvent.TurnStarted -> toolNames = event.toolNames
                     is AgentEvent.ReplyStarted -> {
                         parser = ReplyStreamSplitter(toolsActive = true)
                         lastPersistAt = 0L
@@ -1904,6 +1908,9 @@ class ChatViewModel(
                         }
                         // Before any write: a stop landing in the middle of them must still find these calls to close.
                         if (event.calls.isNotEmpty()) {
+                            replyCalls = 0
+                            replyRefused = 0
+                            lastOk = null
                             callingReplyId = id
                             unanswered = event.calls
                             turn.callIds = turn.callIds + event.calls.map { it.id }
@@ -1921,7 +1928,7 @@ class ChatViewModel(
                         }
                         // A final answer holding a call written as text (TEN-221): the forced one cannot drop what the
                         // engine's parser did not read as a call. Only the prose stays.
-                        val shown = if (event.calls.isEmpty()) withoutToolCallMarkup(content) else content
+                        val shown = if (event.calls.isEmpty()) withoutToolCallMarkup(content, toolNames) else content
                         val wroteCall = shown != content
                         content = shown
                         // The answer after tool use came out with no text, reasoning or not (TEN-204): say what the tool
@@ -1931,7 +1938,7 @@ class ChatViewModel(
                             event.stats?.stopReason != StopReason.ContextBudgetExhausted &&
                             event.stats?.stopReason != StopReason.ContextBudgetClipped &&
                             event.stats?.stopReason != StopReason.Cancelled && !stopSignal.wasRequested
-                        if (noAnswer) content = lastOk?.let(agentRuntime::fallbackAnswer) ?: toolFallbackMessage(Locale.getDefault().language, lastRefused)
+                        if (noAnswer) content = lastOk?.let(agentRuntime::fallbackAnswer) ?: toolFallbackMessage(Locale.getDefault().language, replyCalls > 0 && replyRefused == replyCalls)
                         // Not cancellable: the reply and its calls land together, or the `finally` below has
                         // nothing coherent to close.
                         withContext(NonCancellable) {
@@ -1950,8 +1957,9 @@ class ChatViewModel(
                         val replyId = callingReplyId ?: return@collect
                         withContext(NonCancellable) { chatRepository.recordToolCall(conversationId, replyId, event.outcome) }
                         unanswered = unanswered.filterNot { it.id == event.outcome.call.id }
-                        lastOk = event.outcome.takeIf { it.status == ToolCallStatus.Ok }
-                        lastRefused = event.outcome.status == ToolCallStatus.Refused
+                        replyCalls++
+                        if (event.outcome.status == ToolCallStatus.Refused) replyRefused++
+                        if (event.outcome.status == ToolCallStatus.Ok) lastOk = event.outcome
                     }
                     AgentEvent.Done -> Unit
                     is AgentEvent.Error -> failed = true
@@ -1977,8 +1985,8 @@ class ChatViewModel(
                         stopSignal.wasRequested -> StopReason.Cancelled
                         else -> null
                     }
-                    // A call the cut reply was writing as text is not kept either (TEN-221).
-                    val cutContent = withoutToolCallMarkup(parser.content)
+                    // A call the cut reply was writing as text is not kept either (TEN-221), nor the start of one it never finished.
+                    val cutContent = withoutToolCallMarkup(parser.content, toolNames, streaming = true)
                     keptCutReply = hasPersistableContent(cutContent, parser.thinking)
                     if (keptCutReply || keepsEmptyTurn(stopReason)) {
                         chatRepository.updateAssistantMessage(id, cutContent, parser.thinking, stopReason = stopReason)
