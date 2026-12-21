@@ -30,6 +30,8 @@ data class PickerRow(
     val phoneBytes: Long = 0,
     /** The architecture [verdict] was decided from, named by the explanation of a [blocked] row. */
     val architecture: String = "",
+    /** A Q2_K of a sub-4B model: a warning line under the facts, see `Compatibility.lowQualityAtSize`. */
+    val lowQualityAtSize: Boolean = false,
 ) {
     /** A loaded model never reads as "won't fit": it is already running. */
     val wontFit: Boolean get() = verdict == Verdict.WontFit && !loaded

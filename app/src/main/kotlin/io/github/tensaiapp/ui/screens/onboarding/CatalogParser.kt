@@ -81,6 +81,7 @@ internal object CatalogParser {
                 embeddingLength = embeddingLength,
                 blockCount = blockCount,
                 kvFullElementsPerToken = 2L * blockCount * kvHeads * headDim,
+                quant = quant,
             ),
             fileName = file,
             supportsTools = tools,

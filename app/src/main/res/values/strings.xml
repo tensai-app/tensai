@@ -598,6 +598,8 @@
     <string name="model_detail_supported">Supported</string>
     <string name="badge_no_chat_template">No chat template</string>
     <string name="repo_badge_very_low_quality">Very low quality</string>
+    <string name="repo_badge_low_quality_at_size">Low quality at this size</string>
+    <string name="model_low_quality_at_size">Low quality at this size: output often incoherent</string>
     <string name="model_detail_chat_template">Chat template</string>
     <string name="model_detail_chat_template_setting">Chat template setting</string>
     <string name="model_detail_chat_template_from_file">From file</string>

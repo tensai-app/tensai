@@ -104,6 +104,8 @@ internal data class QuantRow(
     val recommended: Boolean,
     val onDevice: Boolean,
     val veryLowQuality: Boolean = false,
+    /** A Q2_K of a sub-4B model, see [io.github.tensaiapp.compat.Compatibility.lowQualityAtSize]. */
+    val lowQualityAtSize: Boolean = false,
 )
 
 /**
@@ -149,6 +151,7 @@ internal data class RepoState(
                     recommended = rated.quant.fileName == l.recommendedFile,
                     onDevice = onDeviceId(rated.quant) != null,
                     veryLowQuality = QuantLabel.isVeryLowQuality(rated.quant.quant),
+                    lowQualityAtSize = rated.compatibility.lowQualityAtSize,
                 )
             }
         }

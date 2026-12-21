@@ -153,11 +153,30 @@ class HfCompatibilityTest {
     }
 
     @Test
+    fun `a Q2_K of a sub 4B repo is rated low quality at this size, Q4_K_M and bigger models are not`() {
+        val small = HfCompatibility.rate(repo, phone(4000)).associate { it.quant.quant to it.compatibility.lowQualityAtSize }
+        assertEquals(mapOf("Q2_K" to true, "Q4_K_M" to false, "Q6_K" to false, "Q8_0" to false), small)
+
+        val big = detail(quant("Q2_K", 800), params = 7_000_000_000)
+        assertTrue(HfCompatibility.rate(big, phone(4000)).none { it.compatibility.lowQualityAtSize })
+    }
+
+    @Test
     fun `a very low quality quant is never the recommendation when something else runs well`() {
         val d = detail(quant("IQ1_S", 500), quant("IQ2_XXS", 600), quant("Q2_K", 800), params = 2_031_739_904)
         val rec = HfCompatibility.recommendation(d, phone(4000))!!
         assertEquals("Q2_K", rec.quant.quant)
-        assertTrue(rec.isRecommended)
+        // A Q2_K of a 2B model is preselected over the very low ones, but carries the low quality warning.
+        assertTrue(!rec.isRecommended)
+    }
+
+    @Test
+    fun `a Q2_K of a sub 4B model is preselected like any other but never tagged recommended`() {
+        val small = detail(quant("Q2_K_S", 800), quant("Q2_K_L", 900), params = 2_031_739_904)
+        val rec = HfCompatibility.recommendation(small, phone(4000))!!
+        assertEquals("Q2_K_L", rec.quant.quant)
+        assertEquals(Verdict.RunsWell, rec.compatibility.verdict)
+        assertTrue(!rec.isRecommended)
     }
 
     @Test

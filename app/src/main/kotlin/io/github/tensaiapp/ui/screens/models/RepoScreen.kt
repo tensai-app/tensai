@@ -333,6 +333,7 @@ private fun QuantRowItem(row: QuantRow, onClick: () -> Unit) {
                 if (row.recommended) TensaiBadge(stringResource(R.string.repo_badge_recommended), modifier = center)
                 if (row.onDevice) TensaiBadge(stringResource(R.string.repo_badge_on_device), modifier = center, icon = Icons.Default.Check, tone = TensaiBadgeTone.Neutral)
                 if (row.veryLowQuality) TensaiBadge(stringResource(R.string.repo_badge_very_low_quality), modifier = center, tone = TensaiBadgeTone.Warning)
+                if (row.lowQualityAtSize) TensaiBadge(stringResource(R.string.repo_badge_low_quality_at_size), modifier = center, tone = TensaiBadgeTone.Warning)
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,

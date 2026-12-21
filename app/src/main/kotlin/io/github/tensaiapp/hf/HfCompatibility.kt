@@ -80,6 +80,7 @@ object HfCompatibility {
             embeddingLength = embedding,
             blockCount = blocks,
             names = listOf(detail.summary.id, quant.fileName),
+            quant = quant.quant,
         )
     }
 
@@ -105,7 +106,8 @@ object HfCompatibility {
         return HfRecommendation(
             quant,
             verdict,
-            isRecommended = verdict.verdict == Verdict.RunsWell && quant.quant !in NON_PRESELECTABLE && !QuantLabel.isVeryLowQuality(quant.quant),
+            isRecommended = verdict.verdict == Verdict.RunsWell && quant.quant !in NON_PRESELECTABLE && !QuantLabel.isVeryLowQuality(quant.quant) &&
+                !verdict.lowQualityAtSize,
         )
     }
 
@@ -123,6 +125,8 @@ object HfCompatibility {
      * else, when nothing runs well, the smallest overall (the nearest to fitting, which the caller
      * must not call "recommended", see [recommendation]). The very low quality quants ([QuantLabel.isVeryLowQuality])
      * are skipped by every step, unless a repo has nothing else (TEN-159).
+     * A Q2_K of a sub-4B model ([io.github.tensaiapp.compat.Compatibility.lowQualityAtSize]) is still
+     * picked, but [recommendation] never tags it as recommended.
      */
     internal fun pick(rated: List<RatedQuant>): HfQuantFile? {
         val ok = rated.filter { it.compatibility.verdict == Verdict.RunsWell }

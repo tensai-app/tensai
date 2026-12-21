@@ -176,6 +176,71 @@ class CompatibilityCheckerTest {
         assertEquals(BackendHint.Gpu, hintFor("nemotron_h"))
     }
 
+    private fun factsOf(architecture: String, quant: String, paramCount: Long) = ModelFacts(
+        sizeBytes = 1_600_000_000,
+        paramCount = paramCount,
+        architecture = architecture,
+        contextLength = 32_768,
+        embeddingLength = 3072,
+        blockCount = 32,
+        quant = quant,
+    )
+
+    @Test
+    fun phi3_prefersCpuAtQ2K_andKeepsTheGpuAtQ4KM() {
+        // Phi-4-mini on this device: Q2_K decodes at 1.5 tok/s on Vulkan, 4.1 on CPU; Q4_K_M 2.3 against 1.7.
+        fun hintFor(quant: String) =
+            CompatibilityChecker.check(factsOf("phi3", quant, 3_800_000_000), dimensity900_8gb).recommendedBackend
+
+        assertEquals(BackendHint.Cpu, hintFor("Q2_K"))
+        assertEquals(BackendHint.Gpu, hintFor("Q4_K_M"))
+    }
+
+    @Test
+    fun q2K_doesNotMoveOtherArchitectures() {
+        fun hintFor(architecture: String) =
+            CompatibilityChecker.check(factsOf(architecture, "Q2_K", 2_600_000_000), dimensity900_8gb).recommendedBackend
+
+        assertEquals(BackendHint.Gpu, hintFor("nemotron_h"))
+        assertEquals(BackendHint.Gpu, hintFor("gemma4"))
+        assertEquals(BackendHint.Cpu, hintFor("qwen3"))
+    }
+
+    @Test
+    fun q2K_ofASub4BModel_isFlaggedLowQuality() {
+        fun flag(quant: String, params: Long) =
+            CompatibilityChecker.check(factsOf("phi3", quant, params), dimensity900_8gb).lowQualityAtSize
+
+        assertEquals(true, flag("Q2_K", 3_800_000_000))
+        assertEquals(false, flag("Q4_K_M", 3_800_000_000))
+        assertEquals(false, flag("Q2_K", 4_000_000_000))
+        assertEquals(false, flag("Q2_K", 7_000_000_000))
+    }
+
+    @Test
+    fun entityOverloadReadsTheQuantFromTheModel() {
+        val entity = model("phi3", 3_800_000_000, 131_072, 3072, 32, 1_600_000_000).copy(quantLabel = "Q2_K")
+
+        val result = CompatibilityChecker.check(entity, dimensity900_8gb)
+
+        assertEquals(BackendHint.Cpu, result.recommendedBackend)
+        assertEquals(true, result.lowQualityAtSize)
+    }
+
+    @Test
+    fun theHubQuantWinsOverTheHeaderLabel_andMatchesQ2KVariantsInAnyCase() {
+        // The GGUF header reads Q4_K_M for an uploader variant, the Hub pick is what the user downloaded.
+        val base = model("phi3", 3_800_000_000, 131_072, 3072, 32, 1_600_000_000)
+        listOf("Q2_K_L", "q2_k").forEach { picked ->
+            val result = CompatibilityChecker.check(base.copy(sourceQuant = picked), dimensity900_8gb)
+            assertEquals(picked, BackendHint.Cpu, result.recommendedBackend)
+            assertEquals(picked, true, result.lowQualityAtSize)
+        }
+        val q4 = CompatibilityChecker.check(base.copy(quantLabel = "Q2_K", sourceQuant = "Q4_K_M"), dimensity900_8gb)
+        assertEquals(BackendHint.Gpu, q4.recommendedBackend)
+        assertEquals(false, q4.lowQualityAtSize)
+    }
+
     /**
      * The figures the traffic light's sentence is printed from (TEN-39).
      *

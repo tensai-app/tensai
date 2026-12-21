@@ -73,6 +73,12 @@ data class Compatibility(
     val plannedCtx: Int = 0,
     /** The model's architecture, for the "can't run the <arch> architecture" line of [Verdict.Unsupported]. */
     val architecture: String = "",
+    /**
+     * The quant is too lossy for the model's size ([CompatibilityChecker.isLowQualityAtSize]): it
+     * still loads, but its output is expected to be incoherent. A warning next to the verdict, not
+     * a verdict of its own: Discover keeps listing it.
+     */
+    val lowQualityAtSize: Boolean = false,
 )
 
 /**
@@ -93,6 +99,8 @@ data class ModelFacts(
     val slidingWindow: Long = 0,
     /** Display name, file name and repo, for [ModelSupport.isDraftOnly]; empty when unknown. */
     val names: List<String> = emptyList(),
+    /** Quant label (`Q4_K_M`, `Q2_K`), for the quant-dependent rules of [CompatibilityChecker]; empty when unknown. */
+    val quant: String = "",
 )
 
 /**
@@ -129,6 +137,7 @@ private fun ModelEntity.facts() = ModelFacts(
     kvSwaElementsPerToken = kvSwaElementsPerToken,
     slidingWindow = slidingWindow,
     names = listOf(displayName, fileName, sourceRepo.orEmpty()),
+    quant = displayQuant,
 )
 
 /**
@@ -197,6 +206,29 @@ object CompatibilityChecker {
      * token), and lfm3 (TEN-183 bench, LFM3-1.7B on CPU).
      */
     private val DENSE_ARCH_MARKERS = listOf("qwen", "llama", "gemma", "lfm2", "lfm3")
+
+    /**
+     * Architectures of [GPU_PREFERRED_ARCH_MARKERS] whose GPU lead is a Q4_K_M measurement that
+     * does not hold at Q2_K. Only phi3 is measured (Phi-4-mini on this device): Q4_K_M decodes at
+     * 2.3 tok/s on Vulkan against 1.7 on CPU, Q2_K at 1.5 on Vulkan against 4.1 on CPU (CPU 2.7x
+     * faster, the dequant-heavy Q2_K kernels lose on Mali). Nothing else is generalised from it.
+     */
+    private val CPU_AT_Q2K_ARCH_MARKERS = listOf("phi3")
+
+    /**
+     * A Q2_K quant of a model under this many parameters: Phi-4-mini (3.8B) Q2_K drifts into
+     * gibberish after one sentence on every backend and on host llama.cpp, so it is the quant, not
+     * the engine. The cut is the user's call, 4B, not a measured threshold.
+     * Only the Q2_K family is flagged, on purpose: the user's decision names Q2_K, so IQ2_XS, IQ2_S
+     * and IQ2_M get no warning.
+     */
+    private const val LOW_QUALITY_PARAM_CEILING = 4_000_000_000L
+
+    private fun isQ2K(quant: String) = quant.uppercase().startsWith("Q2_K")
+
+    /** [quant] is Q2_K and the model has fewer than 4B parameters: see [LOW_QUALITY_PARAM_CEILING]. */
+    fun isLowQualityAtSize(quant: String, paramCount: Long): Boolean =
+        isQ2K(quant) && paramCount < LOW_QUALITY_PARAM_CEILING
 
     /**
      * The verdict for [model], from the very plan [LoadPolicy.compute] would load it with (TEN-150):
@@ -270,13 +302,14 @@ object CompatibilityChecker {
             verdict = verdict,
             estimatedBytes = estimatedBytes,
             deviceRamBytes = profile.totalRamBytes,
-            recommendedBackend = recommendedBackend(facts.architecture, profile.hasVulkan),
+            recommendedBackend = recommendedBackend(facts.architecture, facts.quant, profile.hasVulkan),
             verdictBytes = verdictBytes,
             plannedCtx = when (plan) {
                 is LoadPlan.Feasible -> plan.nCtx
                 is LoadPlan.Infeasible -> plan.floor.nCtx
             },
             architecture = facts.architecture,
+            lowQualityAtSize = isLowQualityAtSize(facts.quant, facts.paramCount),
         )
     }
 
@@ -285,9 +318,11 @@ object CompatibilityChecker {
         return facts.paramCount >= TIGHT_PARAM_THRESHOLD || TIGHT_ARCHITECTURE_MARKERS.any { arch.contains(it) }
     }
 
-    private fun recommendedBackend(architecture: String, hasVulkan: Boolean): BackendHint {
+    private fun recommendedBackend(architecture: String, quant: String, hasVulkan: Boolean): BackendHint {
         val arch = architecture.lowercase()
-        val prefersGpu = GPU_PREFERRED_ARCH_MARKERS.any { arch.contains(it) }
+        // phi3 at Q2_K leaves the GPU list here, matches no DENSE marker and ends in the else -> Cpu branch.
+        val prefersGpu = GPU_PREFERRED_ARCH_MARKERS.any { arch.contains(it) } &&
+            !(isQ2K(quant) && CPU_AT_Q2K_ARCH_MARKERS.any { arch.contains(it) })
         return when {
             prefersGpu && hasVulkan -> BackendHint.Gpu
             // No Vulkan device to offload to — CPU is still the only option, even though this

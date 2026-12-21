@@ -105,6 +105,7 @@ fun ModelPickerSheet(
                     needsBytes = compat.estimatedBytes,
                     phoneBytes = compat.deviceRamBytes,
                     architecture = model.architecture,
+                    lowQualityAtSize = compat.lowQualityAtSize,
                 )
             },
         )
@@ -260,6 +261,15 @@ private fun PickerModelRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp).alpha(dim),
+                )
+            }
+            if (row.lowQualityAtSize) {
+                Text(
+                    text = stringResource(R.string.model_low_quality_at_size),
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 3.dp).alpha(dim),
                 )
             }
