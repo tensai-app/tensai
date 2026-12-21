@@ -463,8 +463,12 @@ class AgentRuntimeTest {
         val retry = gen.requests[2]
         assertEquals(ToolChoice.None, retry.toolChoice)
         assertEquals("the tools stay in the prompt: same prefix", forced.tools, retry.tools)
-        assertEquals("the written call is not replayed, the note comes after the whole history", forced.messages + retry.messages.last(), retry.messages)
-        assertEquals(MessageRole.User, retry.messages.last().role)
+        // The note rides in the last tool message (a trailing user message breaks the prefix on Qwen3 and LFM3, TEN-233),
+        // on a copy: everything before it is the forced ask's prompt, and the written call is not replayed.
+        assertEquals(forced.messages.dropLast(1), retry.messages.dropLast(1))
+        assertEquals(MessageRole.Tool, retry.messages.last().role)
+        assertEquals(forced.messages.last().toolCallId, retry.messages.last().toolCallId)
+        assertTrue(retry.messages.last().content.startsWith(forced.messages.last().content))
         assertTrue(retry.messages.last().content.contains("No tool is available"))
         assertFalse("the first forced ask has no note", forced.messages.any { it.content.contains("No tool is available") })
         val finished = events.filterIsInstance<AgentEvent.ReplyFinished>()
@@ -498,6 +502,38 @@ class AgentRuntimeTest {
         assertEquals(2, gen.requests.size)
     }
 
+    /** The empty-answer retry (TEN-204) spent on a forced reply: a written call after it is not asked for again, and carries no note. */
+    @Test
+    fun anEmptyAnswerRetryThenAForcedWrittenCallIsNotAskedAThirdTime() = runBlocking {
+        val block = """<tool_call>{"name": "echo", "arguments": {}}</tool_call>"""
+        val empty = answer("<think>hm</think>", content = "", reasoning = "hm")
+        val gen = ScriptedGenerator(reply(calls = (1..5).map { call("c$it") }), empty, reply(block))
+
+        val events = runtime(FakeTool()).run(userTurn, gen).toList()
+
+        assertEquals(3, gen.requests.size)
+        assertFalse("the TEN-204 retry has no note", gen.requests[2].messages.any { it.content.contains("No tool is available") })
+        val finished = events.filterIsInstance<AgentEvent.ReplyFinished>()
+        assertEquals(listOf(false, true, false), finished.takeLast(3).map { it.retrying })
+        assertNull("not a written-call retry", finished[finished.size - 2].writtenCallText)
+        assertEquals(AgentEvent.Done, events.last())
+    }
+
+    @Test
+    fun aForcedReplyWithProseAndAWrittenCallAfterFailuresIsNotAskedAgain() = runBlocking {
+        val failing = FakeTool(body = { ToolResult.error("Error: no") })
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1"))),
+            reply(calls = listOf(call("2"))),
+            reply("Nothing found.\n<tool_call>{\"name\": \"echo\", \"arguments\": {}}</tool_call>"),
+        )
+
+        val last = runtime(failing).run(userTurn, gen).toList().filterIsInstance<AgentEvent.ReplyFinished>().last()
+
+        assertEquals(3, gen.requests.size)
+        assertEquals("Nothing found.", last.content)
+    }
+
     /** After two failed calls in a row the retry is asked too: an answer that says what could not be found beats the canned fallback. */
     @Test
     fun aForcedReplyOfOnlyAWrittenCallAfterFailuresIsAskedOnceMoreToo() = runBlocking {
@@ -509,6 +545,7 @@ class AgentRuntimeTest {
 
         assertEquals(4, gen.requests.size)
         assertEquals(ToolChoice.None, gen.requests[3].toolChoice)
+        assertEquals(MessageRole.Tool, gen.requests[3].messages.last().role)
         assertTrue(gen.requests[3].messages.last().content.contains("No tool is available"))
         assertEquals("I found nothing.", events.filterIsInstance<AgentEvent.ReplyFinished>().last().content)
     }

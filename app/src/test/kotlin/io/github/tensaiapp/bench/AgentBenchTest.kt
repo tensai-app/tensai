@@ -698,6 +698,12 @@ class AgentBenchTest {
 
         assertEquals(listOf("datetime"), result.namedInText)
         assertNull(result.reply)
+        // TEN-233: asked once more, logged apart from the empty-answer retry so `asked_again` keeps its meaning.
+        assertNull(result.emptyRaw)
+        assertTrue(result.writtenRetryRaw!!.contains("<tool_call>"))
+        val line = Json.parseToJsonElement(result.toLogLine()).jsonObject
+        assertTrue(line.containsKey("asked_again_written"))
+        assertFalse(line.containsKey("asked_again"))
     }
 
     @Test

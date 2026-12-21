@@ -1884,7 +1884,7 @@ class ChatViewModel(
                         parser.finish()
                         // An empty answer the runtime asks for again (TEN-204): the next reply replaces this one.
                         if (event.retrying) {
-                            if (BuildConfig.DEBUG) log("empty answer after a tool, asking again; raw: ${event.raw}")
+                            if (BuildConfig.DEBUG) log("${if (event.writtenCallText != null) "forced answer was only a written call" else "empty answer after a tool"}, asking again; raw: ${event.raw}")
                             if (wrotePlaceholders) withContext(NonCancellable) { chatRepository.setToolCalls(id, emptyList()) }
                             withContext(NonCancellable) { chatRepository.deleteMessage(id) }
                             return@collect

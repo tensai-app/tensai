@@ -97,7 +97,8 @@ sealed interface AgentEvent {
      * @param toolParseFailed see [io.github.tensaiapp.engine.DecodeEvent.ToolTurn.toolParseFailed].
      * @param truncated see [io.github.tensaiapp.engine.DecodeEvent.ToolTurn.truncated].
      * @param retrying the answer after an ok call came out with no text, and the runtime asks once more (TEN-204):
-     *   this reply is dropped, the next one answers. See [AgentRuntime].
+     *   this reply is dropped, the next one answers. See [AgentRuntime]. Also set (TEN-233) for the forced answer that held
+     *   only a call written as text: [writtenCallText] is then set too, and the next ask carries a no-tools note.
      * @param raw what the model wrote, think tags included, set only with [retrying]: for debug logs and the bench.
      */
     data class ReplyFinished(

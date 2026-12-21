@@ -582,6 +582,9 @@ class RefusingGate : ConfirmationGate {
  *   answered wrong.
  * @param emptyRaw what the model wrote, think tags included, when an answer after a tool came out empty and the runtime
  *   asked again (TEN-204), `null` otherwise. Kept for the bench screen, never logged; the line logs `asked_again`.
+ * @param writtenRetryRaw the same for the other retry (TEN-233): the forced answer held only a call written as text, so
+ *   the runtime asked again with the no-tools note. Apart from [emptyRaw] so `asked_again` keeps its meaning across
+ *   runs; the line logs `asked_again_written`.
  * @param web what the turn read on the web, `null` outside a web run ([BenchPromptList.runsWeb]). The line logs its
  *   counts (`wikipedia` included), the fetched hosts and the citation.
  */
@@ -609,6 +612,7 @@ data class BenchResult(
     val callErrors: Map<String, String> = emptyMap(),
     val answer: AnswerOutcome = AnswerOutcome.Unchecked,
     val emptyRaw: String? = null,
+    val writtenRetryRaw: String? = null,
     val web: BenchWeb? = null,
 ) {
     /** One JSON line for logcat, arguments cut to [MaxArgsChars]. */
@@ -645,6 +649,7 @@ data class BenchResult(
         put("stop", stopReason)
         if (prefixCold) put("prefix_cold", true)
         if (emptyRaw != null) put("asked_again", true)
+        if (writtenRetryRaw != null) put("asked_again_written", true)
         if (namedInText.isNotEmpty()) put("named_in_text", JsonArray(namedInText.map { JsonPrimitive(it) }))
         if (truncatedCalls.isNotEmpty()) put("truncated_calls", JsonArray(truncatedCalls.map { JsonPrimitive(it) }))
         web?.let {
@@ -865,6 +870,7 @@ class BenchRunner(
         var replies = 0
         var reasoning: String? = null
         var emptyRaw: String? = null
+        var writtenRetryRaw: String? = null
         val reasonings = mutableListOf<String>()
         val replyTexts = mutableListOf<String>()
         val calls = mutableListOf<ToolCall>()
@@ -888,7 +894,9 @@ class BenchRunner(
                 }
                 is AgentEvent.ReplyFinished -> {
                     if (replies++ == 0) ttftMs = event.stats?.ttftMs
-                    if (event.retrying) emptyRaw = event.raw
+                    if (event.retrying) {
+                        if (event.writtenCallText != null) writtenRetryRaw = event.raw else emptyRaw = event.raw
+                    }
                     calls += event.calls
                     // The last name may be cut short: only a tool the prompt offered counts.
                     if (event.truncated && event.calls.isEmpty()) truncatedCalls += opened.filter { it in available }
@@ -936,6 +944,7 @@ class BenchRunner(
             callErrors = callErrors,
             answer = AnswerOutcome.of(prompt.answer, reply, stopReason, failed = error != null),
             emptyRaw = emptyRaw,
+            writtenRetryRaw = writtenRetryRaw,
             web = if (web) BenchWeb.of(calls, sourceUrls, reply) else null,
         )
     }

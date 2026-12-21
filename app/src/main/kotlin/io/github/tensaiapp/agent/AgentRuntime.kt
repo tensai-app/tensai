@@ -200,10 +200,12 @@ class AgentRuntime(
             val forced = callsMade >= MaxToolCallsPerTurn || failedInARow >= MaxFailedCallsInARow
             emit(AgentEvent.ReplyStarted(index))
             val generation = request.copy(
-                // The note goes last, after the whole history: the prompt up to there is the one the forced reply had, so the
-                // engine's common-prefix reuse keeps it (tools block included) and prefills only the note. Not in [history]:
-                // it is asked once and never replayed. A user message, as a system one after the first is not allowed by every template.
-                messages = if (noToolsNote) history + ChatMessage(MessageRole.User, NoToolsNote) else history.toList(),
+                // The note rides in the last tool message, a copy for this request only (never in [history]): a trailing user
+                // message moves the "after the last user turn" line of Qwen3's and LFM3's templates past the call turns, which then
+                // render without their reasoning, so the prompt diverges at the first of them and the whole tool loop is
+                // prefilled again. In the last tool message only that message and the generation prompt are new (measured with
+                // the real templates, TEN-233). It is our text, not a result: [trust] is not built from this copy.
+                messages = if (noToolsNote) history.dropLast(1) + history.last().let { it.copy(content = it.content + "\n\n" + NoToolsNote) } else history.toList(),
                 tools = definitions,
                 toolChoice = if (forced || askedAgain) ToolChoice.None else ToolChoice.Auto,
                 sampling = if (askedAgain) request.sampling.copy(enableThinking = false, reasoningBudget = null) else request.sampling,
