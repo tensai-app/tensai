@@ -7,6 +7,8 @@ import io.github.tensaiapp.engine.DecodeRequest
 import io.github.tensaiapp.engine.DecodeStats
 import io.github.tensaiapp.engine.ChatMessage
 import io.github.tensaiapp.engine.MessageRole
+import io.github.tensaiapp.engine.ReasoningBudget
+import io.github.tensaiapp.engine.SamplingConfig
 import io.github.tensaiapp.engine.StopReason
 import io.github.tensaiapp.engine.ToolCall
 import io.github.tensaiapp.engine.ToolChoice
@@ -31,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 
 /**
  * JVM tests of [AgentRuntime] (TEN-172) against a scripted engine: every reply the "model" makes is
@@ -62,7 +65,7 @@ class AgentRuntimeTest {
         DecodeEvent.Done(DecodeStats(tokensGenerated = 1, tokPerSec = 1f, ttftMs = 1L)),
     )
 
-    private fun call(id: String, name: String = "echo", args: String = """{"text":"hi"}""") = ToolCall(id, name, args)
+    private fun call(id: String, name: String = "echo", args: String = """{"text":"$id"}""") = ToolCall(id, name, args)
 
     private class FakeTool(
         override val name: String = "echo",
@@ -70,12 +73,18 @@ class AgentRuntimeTest {
         override val sendsOrDeletes: Boolean = false,
         val confirmWhen: (String) -> Boolean = { sendsOrDeletes },
         override val parametersSchema: String = """{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}""",
+        val again: Boolean = true,
+        val effect: Boolean = false,
         val body: suspend (String) -> ToolResult = { ToolResult.ok("echo:$it") },
     ) : Tool {
         override val description = "test tool"
         var runs = 0
 
         override fun requiresConfirmation(argsJson: String, trust: ConversationTrust) = confirmWhen(argsJson)
+
+        override fun runsAgain(argsJson: String) = again
+
+        override fun hasEffect(argsJson: String) = effect
 
         override suspend fun execute(argsJson: String): ToolResult {
             runs++
@@ -304,7 +313,7 @@ class AgentRuntimeTest {
         assertEquals(1, tool.runs)
         val outcome = events.outcomes().single()
         assertEquals(ToolCallStatus.Ok, outcome.status)
-        assertEquals("""echo:{"text":"hi"}""", outcome.output)
+        assertEquals("""echo:{"text":"c1"}""", outcome.output)
         assertEquals(ToolTier.Local, outcome.tier)
         assertEquals(2, gen.requests.size)
         val second = gen.requests[1].messages
@@ -370,8 +379,8 @@ class AgentRuntimeTest {
         assertEquals(5, tool.runs)
         val outcomes = events.outcomes()
         assertEquals(6, outcomes.size)
-        assertEquals(ToolCallStatus.Error, outcomes.last().status)
-        assertTrue(outcomes.last().output.contains("limit"))
+        assertEquals(ToolCallStatus.NotRun, outcomes.last().status)
+        assertTrue(outcomes.last().output.contains("no more tool calls"))
         assertEquals(4, gen.requests.size)
         assertEquals(listOf(ToolChoice.Auto, ToolChoice.Auto, ToolChoice.Auto, ToolChoice.None), gen.requests.map { it.toolChoice })
         // The tools stay in the forced prompt: same prefix, the KV cache is reused.
@@ -398,6 +407,495 @@ class AgentRuntimeTest {
         // The parsed answer, not the streamed text that still carries the call markup.
         assertEquals("final", last.content)
         assertEquals(AgentEvent.Done, events.last())
+    }
+
+    /** An interface nothing is meant to call. */
+    private inline fun <reified T> stub(): T =
+        Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ -> error("not called: ${method.name}") } as T
+
+    private fun calls(count: Int) = (1..count).map { call("c$it", args = """{"text":"$it"}""") }
+
+    /** A runtime that sees [used] tokens of [size] after every generation. */
+    private fun sized(used: Int, size: Int, vararg tools: Tool) = AgentRuntime(
+        ToolRegistry(tools.toList()),
+        countTokens = { 512 },
+        contextUsage = { ContextUsage(used, size) },
+    )
+
+    private fun List<AgentEvent>.forced() = filterIsInstance<AgentEvent.ReplyFinished>().map { it.forcedBy }
+
+    @Test
+    fun moreThanFiveCallsRunWhileThereIsRoom() = runBlocking {
+        val tool = FakeTool()
+        val gen = ScriptedGenerator(*(calls(8).map { reply(calls = listOf(it)) } + listOf(reply("final"))).toTypedArray())
+
+        val events = sized(used = 1_000, size = 11_264, tool).run(userTurn, gen).toList()
+
+        assertEquals(8, tool.runs)
+        assertTrue(gen.requests.all { it.toolChoice == ToolChoice.Auto })
+        assertTrue(events.forced().all { it == null })
+    }
+
+    /** 4096 tokens, 1000 used, 512 kept for the answer: a result takes 576, so four fit and the fifth does not. */
+    @Test
+    fun aSmallContextStopsTheCallsAndKeepsTheReserve() = runBlocking {
+        val tool = FakeTool()
+        val gen = ScriptedGenerator(reply(calls = calls(8)), reply("final"))
+
+        val events = sized(used = 1_000, size = 4_096, tool).run(userTurn, gen).toList()
+
+        assertEquals(4, tool.runs)
+        assertEquals(listOf(ToolCallStatus.Ok, ToolCallStatus.NotRun), events.outcomes().map { it.status }.distinct())
+        assertEquals(ToolChoice.None, gen.requests[1].toolChoice)
+        assertEquals(listOf(null, ForcedBy.Context), events.forced())
+        // The refused calls say it: no note on top.
+        assertFalse(gen.requests[1].messages.last().content.contains("No more tool calls fit in this turn. Answer"))
+    }
+
+    /** The thinking cap of the reply is kept free too, up to [AgentRuntime.ThinkingReserveTokens]. */
+    @Test
+    fun aThinkingReplyKeepsMoreRoomFree() = runBlocking {
+        val tool = FakeTool()
+        val budget = ReasoningBudget(1_024, 1_024, "</think>")
+        val gen = ScriptedGenerator(reply(calls = calls(8)), reply("final"))
+
+        // 1000 used + 4 * 576 + 512 fits 3900, not with 256 more for the thinking.
+        sized(used = 1_000, size = 3_900, tool).run(userTurn.copy(sampling = SamplingConfig(reasoningBudget = budget)), gen).toList()
+
+        assertEquals(3, tool.runs)
+    }
+
+    /**
+     * No call is refused, but no further one fits: the last result says so, in the event, the history and the prompt
+     * alike, so the next turn replays what the model saw.
+     */
+    @Test
+    fun theLastResultThatFitsSaysSoAndIsStoredAsTheModelSawIt() = runBlocking {
+        val gen = ScriptedGenerator(reply(calls = calls(1)), reply("final"))
+
+        val events = sized(used = 2_500, size = 4_096, FakeTool()).run(userTurn, gen).toList()
+
+        assertEquals(ToolChoice.None, gen.requests[1].toolChoice)
+        assertEquals(listOf(null, ForcedBy.Context), events.forced())
+        val output = events.outcomes().single().output
+        assertEquals("""echo:{"text":"1"}""" + "\n\n" + AgentRuntime.BudgetSpentNote, output)
+        assertEquals(output, gen.requests[1].messages.last().content)
+    }
+
+    @Test
+    fun theCapStopsTheTurnWhateverTheRoom() = runBlocking {
+        val tool = FakeTool()
+        val gen = ScriptedGenerator(reply(calls = calls(25)), reply("final"))
+
+        val events = sized(used = 1_000, size = 1_000_000, tool).run(userTurn, gen).toList()
+
+        assertEquals(20, tool.runs)
+        assertEquals(25, events.outcomes().size)
+        assertEquals(listOf(null, ForcedBy.CallLimit), events.forced())
+    }
+
+    @Test
+    fun anUnknownContextFallsBackToFiveCalls() = runBlocking {
+        for (usage in listOf(null, ContextUsage(0, 4_096), ContextUsage(100, 0))) {
+            val tool = FakeTool()
+            val gen = ScriptedGenerator(reply(calls = calls(7)), reply("final"))
+
+            val events = AgentRuntime(ToolRegistry(listOf(tool)), contextUsage = { usage }).run(userTurn, gen).toList()
+
+            assertEquals(5, tool.runs)
+            assertEquals(listOf(null, ForcedBy.CallLimit), events.forced())
+        }
+    }
+
+    /** Refused by the budget: not a failure, so the answer is forced for the budget and an empty one is still asked again. */
+    @Test
+    fun aBudgetRefusalIsNotAFailure() = runBlocking {
+        val empty = answer("<think>hm</think>", content = "", reasoning = "hm")
+        val gen = ScriptedGenerator(reply(calls = calls(8)), empty, reply("final"))
+
+        val events = sized(used = 1_000, size = 4_096, FakeTool()).run(userTurn, gen).toList()
+
+        assertEquals(3, gen.requests.size)
+        assertEquals(listOf(null, ForcedBy.Context, ForcedBy.Context), events.forced())
+    }
+
+    @Test
+    fun anIdenticalCallIsNotRunAgainWhateverTheOrderOfItsKeys() = runBlocking {
+        val tool = FakeTool(again = false)
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1", args = """{"text":"a","n":1}"""))),
+            reply(calls = listOf(call("2", args = """{ "n": 1.0, "text": "a" }"""))),
+            reply(calls = listOf(call("3", args = """{"text":"b","n":1}"""))),
+            reply("final"),
+        )
+
+        val events = runtime(tool).run(userTurn, gen).toList()
+
+        assertEquals(2, tool.runs)
+        val repeat = events.outcomes()[1]
+        assertEquals(ToolCallStatus.NotRun, repeat.status)
+        assertTrue(repeat.output.contains("this exact call was already made"))
+        assertTrue(gen.requests.all { it.toolChoice == ToolChoice.Auto })
+    }
+
+    @Test
+    fun aSecondRepeatForcesTheAnswer() = runBlocking {
+        val tool = FakeTool(again = false)
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1", args = """{"text":"x"}"""))),
+            reply(calls = listOf(call("2", args = """{"text":"x"}"""))),
+            reply(calls = listOf(call("3", args = """{"text":"x"}"""))),
+            reply("final"),
+        )
+
+        val events = runtime(tool).run(userTurn, gen).toList()
+
+        assertEquals(1, tool.runs)
+        assertEquals(ToolChoice.None, gen.requests[3].toolChoice)
+        assertEquals(listOf(null, null, null, ForcedBy.Repeats), events.forced())
+    }
+
+    /** A tool whose answer can change runs each time, and each confirmation is asked. */
+    @Test
+    fun aRepeatOfAToolWhoseAnswerMovesStillRuns() = runBlocking {
+        val tool = FakeTool(sendsOrDeletes = true)
+        var asked = 0
+        val gen = ScriptedGenerator(reply(calls = (1..3).map { call("$it", args = """{"text":"same"}""") }), reply("final"))
+
+        runtime(tool, gate = { _, _ -> asked++; true }).run(userTurn, gen).toList()
+
+        assertEquals(3, tool.runs)
+        assertEquals(3, asked)
+    }
+
+    @Test
+    fun aFailedCallCanBeTriedAgain() = runBlocking {
+        var n = 0
+        val tool = FakeTool(again = false, body = { if (++n == 1) ToolResult.error("Error: offline") else ToolResult.ok("fine") })
+        val gen = ScriptedGenerator(reply(calls = listOf(call("1", args = """{"text":"x"}"""))), reply(calls = listOf(call("2", args = """{"text":"x"}"""))), reply("final"))
+
+        val events = runtime(tool).run(userTurn, gen).toList()
+
+        assertEquals(2, tool.runs)
+        assertEquals(listOf(ToolCallStatus.Error, ToolCallStatus.Ok), events.outcomes().map { it.status })
+    }
+
+    @Test
+    fun failuresAreSaidToBeWhyTheAnswerWasForced() = runBlocking {
+        val failing = FakeTool(body = { ToolResult.error("Error: no") })
+        val gen = ScriptedGenerator(reply(calls = calls(2)), reply("final"))
+
+        val events = runtime(failing).run(userTurn, gen).toList()
+
+        assertEquals(listOf(null, ForcedBy.Failures), events.forced())
+    }
+
+    @Test
+    fun theSameActionIsDoneOnceHoweverOftenItIsAsked() = runBlocking {
+        val tool = FakeTool(again = false, effect = true)
+        val gen = ScriptedGenerator(reply(calls = listOf(call("1", args = """{"text":"x"}"""))), reply(calls = (2..21).map { call("$it", args = """{"text":"x"}""") }), reply("final"))
+
+        val events = sized(used = 1_000, size = 1_000_000, tool).run(userTurn, gen).toList()
+
+        assertEquals(1, tool.runs)
+        assertEquals(listOf(ToolCallStatus.Ok) + List(20) { ToolCallStatus.NotRun }, events.outcomes().map { it.status })
+        assertTrue(events.outcomes()[1].output.contains("not done again"))
+        assertEquals(listOf(null, null, ForcedBy.Repeats), events.forced())
+    }
+
+    @Test
+    fun skippingToTheNextTrackTwiceSkipsTwice() = runBlocking {
+        val keys = mutableListOf<MediaKey>()
+        val phone = object : PhoneActions by stub<PhoneActions>() {
+            override val isMusicActive = true
+            override fun sendMediaKey(key: MediaKey) {
+                keys += key
+            }
+        }
+        val next = """{"action":"next"}"""
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1", "media_control", next))),
+            reply(calls = listOf(call("2", "media_control", next))),
+            reply("done"),
+        )
+
+        AgentRuntime(ToolRegistry(listOf(MediaControlTool(phone)))).run(userTurn, gen).toList()
+
+        assertEquals(listOf(MediaKey.Next, MediaKey.Next), keys)
+    }
+
+    /** On, off, on: the second "on" is a real request, something else was done since the first. */
+    @Test
+    fun anActionRunsAgainOnceTheToolHasDoneSomethingElse() = runBlocking {
+        val tool = FakeTool(again = false, effect = true)
+        val on = """{"text":"on"}"""
+        val calls = listOf(call("1", args = on), call("2", args = """{"text":"off"}"""), call("3", args = on), call("4", args = on))
+        val gen = ScriptedGenerator(reply(calls = calls), reply("final"))
+
+        val events = runtime(tool).run(userTurn, gen).toList()
+
+        assertEquals(3, tool.runs)
+        assertEquals(ToolCallStatus.NotRun, events.outcomes().last().status)
+    }
+
+    @Test
+    fun fiveActionsRunPerTurnAndLookupsGoOn() = runBlocking {
+        val act = FakeTool("act", effect = true)
+        val look = FakeTool("look")
+        val gen = ScriptedGenerator(
+            reply(calls = (1..6).map { call("$it", "act") }),
+            reply(calls = listOf(call("7", "look"))),
+            reply("final"),
+        )
+
+        val events = sized(used = 1_000, size = 1_000_000, act, look).run(userTurn, gen).toList()
+
+        assertEquals(5, act.runs)
+        assertEquals(1, look.runs)
+        assertEquals(ToolCallStatus.NotRun, events.outcomes()[5].status)
+        assertTrue(events.outcomes()[5].output.contains("already tried 5 actions"))
+        assertTrue(gen.requests.all { it.toolChoice == ToolChoice.Auto })
+    }
+
+    private val thinkingTurn = userTurn.copy(sampling = SamplingConfig(reasoningBudget = ReasoningBudget(1_024, 1_024, "</think>")))
+
+    /** 4096 with thinking: a first call needs 64 + 64 for itself and 128 + 256 for the answer, 512 in all. */
+    @Test
+    fun theFirstCallRunsInANearlyFullContext() = runBlocking {
+        val timer = FakeTool("set_timer", effect = true, body = { ToolResult.ok("set") })
+        val gen = ScriptedGenerator(reply(calls = listOf(call("1", "set_timer"))), reply("done"))
+
+        val events = sized(used = 3_580, size = 4_096, timer).run(thinkingTurn, gen).toList()
+
+        assertEquals(1, timer.runs)
+        assertEquals(listOf(null, ForcedBy.Context), events.forced())
+    }
+
+    /** 4096 - 3500 used - 64 for the call - 384 for the answer: 148 tokens of the page. */
+    @Test
+    fun theFirstResultInANearlyFullContextIsCutToTheRoomLeft() = runBlocking {
+        val tool = FakeTool(body = { ToolResult.ok("x".repeat(10_000)) })
+        val gen = ScriptedGenerator(reply(calls = calls(2)), reply("final"))
+        val runtime = AgentRuntime(ToolRegistry(listOf(tool)), countTokens = { it.length / 4 }, contextUsage = { ContextUsage(3_500, 4_096) })
+
+        val events = runtime.run(thinkingTurn, gen).toList()
+
+        val first = events.outcomes().first()
+        assertEquals(148, first.resultTokens)
+        assertEquals("x".repeat(592) + "\n[truncated]", first.output)
+        assertEquals(1, tool.runs)
+        assertEquals(ToolCallStatus.NotRun, events.outcomes().last().status)
+    }
+
+    @Test
+    fun aFirstCallThatLeavesNoAnswerIsNotRun() = runBlocking {
+        val tool = FakeTool()
+        val gen = ScriptedGenerator(reply(calls = calls(1)), reply("final"))
+
+        val events = sized(used = 3_600, size = 4_096, tool).run(thinkingTurn, gen).toList()
+
+        assertEquals(0, tool.runs)
+        assertEquals(ToolCallStatus.NotRun, events.outcomes().single().status)
+        assertEquals(listOf(null, ForcedBy.Context), events.forced())
+    }
+
+    /** The samplings of a turn whose one call failed twice, so the reply after them is forced. */
+    private suspend fun forcedSampling(sampling: SamplingConfig): Pair<SamplingConfig, SamplingConfig> {
+        val failing = FakeTool(body = { ToolResult.error("Error: no") })
+        val gen = ScriptedGenerator(reply(calls = calls(2)), reply("final"))
+        runtime(failing).run(userTurn.copy(sampling = sampling), gen).toList()
+        return gen.requests[0].sampling to gen.requests[1].sampling
+    }
+
+    @Test
+    fun aForcedReplyThinksNoMoreThanTheRoomKeptForIt() = runBlocking {
+        val long = SamplingConfig(reasoningBudget = ReasoningBudget(1_024, 1_024, "</think>"))
+
+        val (first, forced) = forcedSampling(long)
+
+        assertEquals(long, first)
+        assertEquals(long.copy(reasoningBudget = ReasoningBudget(256, 1_792, "</think>")), forced)
+        // A lower cap stands.
+        val short = SamplingConfig(reasoningBudget = ReasoningBudget(100, 1_948, "</think>"))
+        assertEquals(short, forcedSampling(short).second)
+    }
+
+    @Test
+    fun aForcedReplyThatThinksWithNoBudgetGetsOneAndThinkingOffStaysOff() = runBlocking {
+        val (first, forced) = forcedSampling(SamplingConfig(maxTokens = 2_048))
+
+        assertNull(first.reasoningBudget)
+        assertEquals(ReasoningBudget(256, 1_792, "</think>"), forced.reasoningBudget)
+        val off = SamplingConfig(enableThinking = false)
+        assertEquals(off, forcedSampling(off).second)
+    }
+
+    /**
+     * The catch for odd numbers has no test: the infinity that makes Android's org.json throw cannot be built with the
+     * JVM's, which reads `1e999` and `NaN` without complaint.
+     */
+    @Test
+    fun equalArgumentsReadTheSameWhateverTheirForm() {
+        assertEquals(canonicalJson("""{"b":[1.0],"a":2}"""), canonicalJson("""{"a":2.0,"b":[1]}"""))
+        assertNull(canonicalJson("{broken"))
+    }
+
+    @Test
+    fun theSameQuestionIsPutToTheUserOnce() = runBlocking {
+        val asking = AskUserGate()
+        var cards = 0
+        val answering = launch {
+            val seen = HashSet<String>()
+            asking.pending.collect { pending ->
+                pending.keys.filter(seen::add).forEach {
+                    cards++
+                    asking.dismiss(it)
+                }
+            }
+        }
+        val question = """{"question":"Which?","options":["a","b"]}"""
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1", AskUserTool.NAME, question))),
+            reply(calls = listOf(call("2", AskUserTool.NAME, question))),
+            reply("final"),
+        )
+
+        val events = runtime(AskUserTool(asking)).run(userTurn, gen).toList()
+        answering.cancel()
+
+        assertEquals(1, cards)
+        assertTrue(events.outcomes().last().output.contains("already answered, or closed"))
+    }
+
+    /** A Deny holds for the turn, whatever else the tool does after it. */
+    @Test
+    fun aDeniedActionIsNotPutToTheUserAgain() = runBlocking {
+        val send = FakeTool("send", sendsOrDeletes = true, again = false, effect = true)
+        val look = FakeTool("look")
+        var cards = 0
+        val gate = ConfirmationGate { call, _ -> cards++; !call.argumentsJson.contains("no") }
+        val denied = """{"text":"no"}"""
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(call("1", "send", denied))),
+            reply(calls = listOf(call("2", "look"), call("3", "send", """{"text":"yes"}"""))),
+            reply(calls = listOf(call("4", "send", denied))),
+            reply("final"),
+        )
+
+        val events = runtime(send, look, gate = gate).run(userTurn, gen).toList()
+
+        assertEquals(2, cards)
+        assertEquals(1, send.runs)
+        val last = events.outcomes().last()
+        assertEquals(ToolCallStatus.NotRun, last.status)
+        assertTrue(last.output.contains("did not approve"))
+        assertFalse(last.output.contains("succeeded"))
+    }
+
+    /** A lookup that asks (a link the model built) is put to the user once too. */
+    @Test
+    fun aDeniedLookupIsNotPutToTheUserAgain() = runBlocking {
+        var cards = 0
+        val built = fetch("a", "https://example.com/?q=built")
+        val gen = ScriptedGenerator(
+            reply(calls = listOf(built)),
+            reply(calls = listOf(call("s", "web_search", """{"query":"news"}"""))),
+            reply(calls = listOf(built.copy(id = "b"))),
+            reply("final"),
+        )
+
+        val events = webRuntime(FakeHttp(), ConfirmationGate { _, _ -> cards++; false }).run(userTurn, gen).toList()
+
+        assertEquals(1, cards)
+        assertEquals(
+            listOf(ToolCallStatus.Refused, ToolCallStatus.Ok, ToolCallStatus.NotRun),
+            events.outcomes().map { it.status },
+        )
+    }
+
+    @Test
+    fun anActionThatTimedOutIsNotStartedAgain() = runBlocking {
+        val slow = FakeTool(again = false, effect = true, body = { awaitCancellation() })
+        val gen = ScriptedGenerator(reply(calls = listOf(call("1", args = """{"text":"x"}"""))), reply(calls = listOf(call("2", args = """{"text":"x"}"""))), reply("final"))
+
+        val events = runtime(slow, timeoutMs = { 10L }).run(userTurn, gen).toList()
+
+        assertEquals(1, slow.runs)
+        assertTrue(events.outcomes().last().output.contains("may still complete"))
+    }
+
+    /** A phone with no app for it shows no card on a retry: tried again, as before. */
+    @Test
+    fun anActionNoAppCouldDoCanBeAskedAgain() = runBlocking {
+        val tool = FakeTool(again = false, effect = true, body = { ToolResult.refused("no app") })
+        val gen = ScriptedGenerator(reply(calls = listOf(call("1", args = """{"text":"x"}"""))), reply(calls = listOf(call("2", args = """{"text":"x"}"""))), reply("final"))
+
+        runtime(tool).run(userTurn, gen).toList()
+
+        assertEquals(2, tool.runs)
+    }
+
+    @Test
+    fun aSecondActionOverTheCeilingForcesTheAnswer() = runBlocking {
+        val tool = FakeTool(again = false, effect = true)
+        val gen = ScriptedGenerator(*(calls(7).map { reply(calls = listOf(it)) } + listOf(reply("final"))).toTypedArray())
+
+        val events = sized(used = 1_000, size = 1_000_000, tool).run(userTurn, gen).toList()
+
+        assertEquals(5, tool.runs)
+        assertEquals(ToolChoice.Auto, gen.requests[6].toolChoice)
+        assertEquals(ToolChoice.None, gen.requests[7].toolChoice)
+        assertEquals(ForcedBy.CallLimit, events.forced().last())
+        assertTrue(events.outcomes().last().output.contains("what was done and what was not"))
+    }
+
+    @Test
+    fun aReadThatMovesStopsAtThreeRuns() = runBlocking {
+        val clock = FakeTool("datetime")
+        val gen = ScriptedGenerator(reply(calls = (1..6).map { call("$it", "datetime", """{"text":"now"}""") }), reply("final"))
+
+        val events = sized(used = 1_000, size = 1_000_000, clock).run(userTurn, gen).toList()
+
+        assertEquals(3, clock.runs)
+        assertEquals(List(3) { ToolCallStatus.NotRun }, events.outcomes().drop(3).map { it.status })
+        assertEquals(ForcedBy.Repeats, events.forced().last())
+    }
+
+    @Test
+    fun theFallbackAnswerDoesNotShowTheBudgetNote() = runBlocking {
+        val echo = object : Tool by FakeTool() {
+            override fun fallbackAnswer(output: String) = output
+        }
+        val gen = ScriptedGenerator(reply(calls = calls(1)), reply("final"))
+        val runtime = sized(used = 2_500, size = 4_096, echo)
+
+        val outcome = runtime.run(userTurn, gen).toList().outcomes().single()
+
+        assertTrue(outcome.output.endsWith(AgentRuntime.BudgetSpentNote))
+        assertEquals("""echo:{"text":"1"}""", runtime.fallbackAnswer(outcome))
+    }
+
+    @Test
+    fun stopInTheMiddleOfALongTurnEndsIt() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        var n = 0
+        val tool = FakeTool(body = {
+            if (++n == 8) {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+            ToolResult.ok("fine")
+        })
+        val gen = ScriptedGenerator(*(calls(10).map { reply(calls = listOf(it)) }).toTypedArray())
+        val events = mutableListOf<AgentEvent>()
+
+        val job = launch { sized(used = 1_000, size = 11_264, tool).run(userTurn, gen).collect { events += it } }
+        withTimeout(5_000) { entered.await() }
+        job.cancelAndJoin()
+
+        assertEquals(8, gen.requests.size)
+        assertEquals(7, events.outcomes().size)
+        assertFalse(events.contains(AgentEvent.Done))
     }
 
     /** TEN-228: past the limit the model wrote its call as text the engine did not parse; the raw block is not the reply. */
@@ -483,8 +981,8 @@ class AgentRuntimeTest {
         assertEquals(MessageRole.Tool, retry.messages.last().role)
         assertEquals(forced.messages.last().toolCallId, retry.messages.last().toolCallId)
         assertTrue(retry.messages.last().content.startsWith(forced.messages.last().content))
-        assertTrue(retry.messages.last().content.contains("No tool is available"))
-        assertFalse("the first forced ask has no note", forced.messages.any { it.content.contains("No tool is available") })
+        assertTrue(retry.messages.last().content.contains("No tool call can be made"))
+        assertFalse("the first forced ask has no note", forced.messages.any { it.content.contains("No tool call can be made") })
         val finished = events.filterIsInstance<AgentEvent.ReplyFinished>()
         assertEquals(listOf(false, true, false), finished.takeLast(3).map { it.retrying })
         assertTrue(finished[finished.size - 2].writtenCallText!!.contains("<tool_call>"))
@@ -526,7 +1024,7 @@ class AgentRuntimeTest {
         val events = runtime(FakeTool()).run(userTurn, gen).toList()
 
         assertEquals(3, gen.requests.size)
-        assertFalse("the TEN-204 retry has no note", gen.requests[2].messages.any { it.content.contains("No tool is available") })
+        assertFalse("the TEN-204 retry has no note", gen.requests[2].messages.any { it.content.contains("No tool call can be made") })
         val finished = events.filterIsInstance<AgentEvent.ReplyFinished>()
         assertEquals(listOf(false, true, false), finished.takeLast(3).map { it.retrying })
         assertNull("not a written-call retry", finished[finished.size - 2].writtenCallText)
@@ -560,7 +1058,7 @@ class AgentRuntimeTest {
         assertEquals(4, gen.requests.size)
         assertEquals(ToolChoice.None, gen.requests[3].toolChoice)
         assertEquals(MessageRole.Tool, gen.requests[3].messages.last().role)
-        assertTrue(gen.requests[3].messages.last().content.contains("No tool is available"))
+        assertTrue(gen.requests[3].messages.last().content.contains("No tool call can be made"))
         assertEquals("I found nothing.", events.filterIsInstance<AgentEvent.ReplyFinished>().last().content)
     }
 

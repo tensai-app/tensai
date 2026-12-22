@@ -21,7 +21,7 @@ import androidx.room.PrimaryKey
  * @param durationMs how long the tool ran, 0 when it never did (refused, invalid, unknown).
  * @param resultTokens tokens of the result the model was shown, after truncation.
  * @param status [io.github.tensaiapp.agent.ToolCallStatus.storageName]: `ok`, `error`,
- *   `refused`, `timeout` or `stopped`.
+ *   `refused`, `timeout`, `stopped` or `not_run`.
  * @param destination where a Network tool sent the request, `null` otherwise.
  */
 @Entity(

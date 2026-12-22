@@ -38,6 +38,9 @@ class MemoryTool(
         """{"type":"object","properties":{"action":{"type":"string","enum":["remember","list","forget"]},""" +
             """"text":{"type":"string"},"id":{"type":"integer"}},"required":["action"]}"""
     override val tier = ToolTier.Local
+    /** A `list` reads what a `remember` or a `forget` may have just changed. */
+    override fun runsAgain(argsJson: String) = action(argsJson) == "list"
+    override fun hasEffect(argsJson: String) = action(argsJson) != "list"
     override val sendsOrDeletes = true
 
     /** What each `forget` card showed, by call id, see [confirmTarget]. Bounded: a denied call never comes to take its own. */
@@ -46,11 +49,13 @@ class MemoryTool(
     }
 
     override fun requiresConfirmation(argsJson: String, trust: ConversationTrust): Boolean =
-        when (runCatching { JSONObject(argsJson).stringArg("action") }.getOrNull()) {
+        when (action(argsJson)) {
             "forget" -> true
             "remember" -> trust.readUntrusted || trust.readPersonal
             else -> false
         }
+
+    private fun action(argsJson: String): String? = runCatching { JSONObject(argsJson).stringArg("action") }.getOrNull()
 
     /**
      * The fact a `forget` deletes, looked up by id: its text, or `null` when the id is not in the store. What the card

@@ -74,6 +74,7 @@ data class ResultItem(val title: String, val url: String?)
  */
 fun readableOutput(output: String, state: ToolCallState): ReadableOutput {
     if (state == ToolCallState.Refused && GateRefusal.matches(output)) return ReadableOutput.NotApproved
+    if (state == ToolCallState.NotRun) return ReadableOutput.Text(output)
     if (state != ToolCallState.Ok) return ReadableOutput.Error(errorMessage(output.removePrefix("Error: ").trim()))
     val json = parseJson(output) ?: return ReadableOutput.Text(output)
     when (json) {

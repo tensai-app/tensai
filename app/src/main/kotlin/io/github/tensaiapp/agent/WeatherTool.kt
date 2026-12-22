@@ -73,6 +73,7 @@ class WeatherTool(
     override val parametersSchema =
         """{"type":"object","properties":{"place":{"type":"string","description":"a city, or \"here\" (also when none is named)"},"day":{"type":"string","description":"today, tomorrow, a weekday or YYYY-MM-DD, default today"}}}"""
     override val tier = ToolTier.Network
+    override fun hasEffect(argsJson: String) = false
     // May show the permission dialog (no place: the user's location): no runtime timeout then, the HTTP calls keep theirs.
     override val waitsForUser = true
 

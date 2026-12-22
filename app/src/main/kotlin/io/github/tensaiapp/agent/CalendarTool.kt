@@ -161,6 +161,8 @@ class ReadCalendarTool(
         """{"type":"object","properties":{"day":{"type":"string","description":"today, yesterday, tomorrow, a weekday or YYYY-MM-DD, default today"},""" +
             """"to":{"type":"string","description":"last day, included, same forms"}}}"""
     override val tier = ToolTier.AndroidPermission
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
     override val waitsForUser = true
     override val returnsUntrustedContent = true
     override fun returnsPersonalContent(argsJson: String) = true

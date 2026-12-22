@@ -1,6 +1,7 @@
 package io.github.tensaiapp.ui.tools
 
 import io.github.tensaiapp.R
+import io.github.tensaiapp.agent.ToolCallStatus
 import io.github.tensaiapp.agent.CalculateTool
 import io.github.tensaiapp.agent.ConfirmTarget
 import io.github.tensaiapp.agent.ConvertTimeTool
@@ -236,6 +237,24 @@ class ToolUiTest {
         assertEquals(ToolUiCatalog.doneLabel("datetime", "{}"), mixedTools.label)
         assertEquals(LineStatus.Ok, mixedTools.status)
         assertEquals(ToolUiCatalog.dismissedLabel("ask_user"), withDismissed.label)
+    }
+
+    /** A call the runtime did not run counts neither as ok nor as failed. */
+    @Test
+    fun aCallThatDidNotRunIsNeitherOkNorFailed() {
+        val notRun = call("web_search", ToolCallState.NotRun, id = "n")
+        val alone = toolLineSummary(listOf(notRun, call("web_search", ToolCallState.NotRun, id = "m")))
+        val withOk = toolLineSummary(listOf(call("web_search", id = "a"), notRun))
+        val withFailed = toolLineSummary(listOf(call("web_search", ToolCallState.Error, id = "e"), notRun))
+
+        val name = ToolUiCatalog.name("web_search")
+        assertEquals(UiText.of(R.string.tool_line_not_run, name), alone.label)
+        assertEquals(LineStatus.Stopped, alone.status)
+        assertEquals(ToolUiCatalog.doneLabel("web_search", "{}"), withOk.label)
+        assertEquals(UiText.of(R.string.tool_line_failed, name), withFailed.label)
+        assertEquals(UiText.of(R.string.tool_line_not_run, name), toolCallLabel(notRun))
+        assertEquals(ToolCallState.NotRun, ToolCallState.fromStorage(ToolCallStatus.NotRun.storageName))
+        assertFalse(ToolCallState.NotRun.failed)
     }
 
     @Test

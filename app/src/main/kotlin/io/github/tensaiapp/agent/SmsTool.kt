@@ -100,6 +100,8 @@ class ReadSmsTool(
             """"box":{"type":"string","enum":["inbox","sent","all"],"description":"Received, sent, or all (default)."},""" +
             """"limit":{"type":"integer","description":"How many at most, default 10, up to 30."}}}"""
     override val tier = ToolTier.PersonalData
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
     override val waitsForUser = true
     override val returnsUntrustedContent = true
 

@@ -39,6 +39,9 @@ class ClipboardTool(private val clipboard: ClipboardAccess) : Tool {
     override val parametersSchema =
         """{"type":"object","properties":{"action":{"type":"string","enum":["get","set"]},"text":{"type":"string"}},"required":["action"]}"""
     override val tier = ToolTier.Local
+    /** A `get` reads what another app may have just copied; a `set` is an action. */
+    override fun runsAgain(argsJson: String) = action(argsJson) == "get"
+    override fun hasEffect(argsJson: String) = action(argsJson) != "get"
     override val returnsUntrustedContent = true
 
     /** A `get` only: a `set` reads nothing. */

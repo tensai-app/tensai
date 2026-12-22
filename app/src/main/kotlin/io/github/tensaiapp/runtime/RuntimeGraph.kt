@@ -37,6 +37,7 @@ import io.github.tensaiapp.agent.AskUserGate
 import io.github.tensaiapp.agent.AskUserTool
 import io.github.tensaiapp.agent.ClipboardTool
 import io.github.tensaiapp.agent.ConfirmationGate
+import io.github.tensaiapp.agent.ContextUsage
 import io.github.tensaiapp.agent.DeviceInfoTool
 import io.github.tensaiapp.agent.MemoryTool
 import io.github.tensaiapp.agent.SearchChatsTool
@@ -575,6 +576,12 @@ object RuntimeGraph {
             },
             countTokens = { text -> inferenceQueue.countTokens(listOf(text))?.firstOrNull() },
             toolPolicy = toolPolicy,
+            // Read between two generations: the cache then holds the last prompt and reply.
+            contextUsage = {
+                inferenceQueue.state.value.residentModel?.let { model ->
+                    inferenceQueue.currentKvTokenCount()?.let { ContextUsage(it, model.nCtxEffective) }
+                }
+            },
         )
 
     /**

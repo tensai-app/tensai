@@ -2,6 +2,7 @@ package io.github.tensaiapp.bench
 
 import io.github.tensaiapp.agent.AgentRuntime
 import io.github.tensaiapp.agent.BasePrompt
+import io.github.tensaiapp.agent.CalculateTool
 import io.github.tensaiapp.agent.DateTimeTool
 import io.github.tensaiapp.agent.ReplyGenerator
 import io.github.tensaiapp.agent.Tool
@@ -704,6 +705,24 @@ class AgentBenchTest {
         val line = Json.parseToJsonElement(result.toLogLine()).jsonObject
         assertTrue(line.containsKey("asked_again_written"))
         assertFalse(line.containsKey("asked_again"))
+    }
+
+    @Test
+    fun aCallThatWasNotRunIsLoggedApartFromTheErrors() = runBlocking {
+        val sum = """{"expression":"1+1"}"""
+        val gen = ScriptedGenerator(
+            reply("", calls = listOf(ToolCall("c1", "calculate", sum), ToolCall("c2", "calculate", sum))),
+            reply("2."),
+        )
+        val runner = runner(CalculateTool(), generator = gen)
+
+        val result = runBench(listOf(prompt("sum", "calculate")), runner, firstCold = false, beforeEach = { null }, log = {}).single()
+
+        val calls = Json.parseToJsonElement(result.toLogLine()).jsonObject.getValue("calls").jsonArray
+        assertFalse(calls[0].jsonObject.containsKey("not_run"))
+        assertTrue(calls[1].jsonObject.getValue("not_run").jsonPrimitive.content.startsWith("Not run:"))
+        assertFalse(calls[1].jsonObject.containsKey("error"))
+        assertEquals(0, BenchSummary.of(listOf(result)).toolErrors)
     }
 
     @Test

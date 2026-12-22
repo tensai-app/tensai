@@ -11,7 +11,7 @@ enum class ToolCallStatus {
     /** The tool answered. */
     Ok,
 
-    /** Unknown tool, bad arguments, an exception, a call over the per-turn limit, or an error result of the tool. */
+    /** Unknown tool, bad arguments, an exception, or an error result of the tool. */
     Error,
 
     /** The [ConfirmationGate] said no, or a phone action found no app to open ([ToolResult.refused]). */
@@ -22,9 +22,12 @@ enum class ToolCallStatus {
 
     /** Stop came first. */
     Stopped,
+
+    /** Not run: over the turn's budget, a repeat of an ok call, or one action too many. Not a failure. */
+    NotRun,
     ;
 
-    val storageName: String get() = name.lowercase()
+    val storageName: String get() = if (this == NotRun) "not_run" else name.lowercase()
 }
 
 /**
@@ -61,6 +64,24 @@ data class ToolCallOutcome(
             destination = null,
         )
     }
+}
+
+/** Why [AgentRuntime] made the model answer instead of letting it call again. */
+enum class ForcedBy {
+    /**
+     * The turn's calls are used up: [AgentRuntime.MaxToolCallsPerTurn], [AgentRuntime.FallbackToolCallsPerTurn], or its
+     * actions ([AgentRuntime.MaxRefusedActions] refused over [AgentRuntime.MaxEffectCallsPerTurn]).
+     */
+    CallLimit,
+
+    /** No room left in the context for another result. */
+    Context,
+
+    /** [AgentRuntime.MaxFailedCallsInARow] calls in a row failed. */
+    Failures,
+
+    /** [AgentRuntime.MaxRepeatedCalls] calls repeated earlier ones. */
+    Repeats,
 }
 
 /**
@@ -100,6 +121,7 @@ sealed interface AgentEvent {
      *   this reply is dropped, the next one answers. See [AgentRuntime]. Also set (TEN-233) for the forced answer that held
      *   only a call written as text: [writtenCallText] is then set too, and the next ask carries a no-tools note.
      * @param raw what the model wrote, think tags included, set only with [retrying]: for debug logs and the bench.
+     * @param forcedBy why this reply had to answer, `null` for one that could call.
      */
     data class ReplyFinished(
         val index: Int,
@@ -113,6 +135,7 @@ sealed interface AgentEvent {
         val retrying: Boolean = false,
         val raw: String? = null,
         val writtenCallText: String? = null,
+        val forcedBy: ForcedBy? = null,
     ) : AgentEvent
 
     /** A call is about to be validated, confirmed and run. */

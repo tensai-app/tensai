@@ -278,6 +278,8 @@ class FindContactTool(private val contacts: ContactsSource, private val inForegr
     override val description = "Phone numbers and emails of the contacts matching a name or part of one."
     override val parametersSchema = """{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"""
     override val tier = ToolTier.AndroidPermission
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
     override val waitsForUser = true
     override fun returnsPersonalContent(argsJson: String) = true
 

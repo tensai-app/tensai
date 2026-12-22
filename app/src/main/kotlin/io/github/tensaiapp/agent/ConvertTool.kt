@@ -13,6 +13,7 @@ class ConvertTool : Tool {
         """{"type":"object","properties":{"value":{"type":"number"},"from":{"type":"string"},"to":{"type":"string"}},""" +
             """"required":["value","from","to"]}"""
     override val tier = ToolTier.Local
+    override fun hasEffect(argsJson: String) = false
 
     override suspend fun execute(argsJson: String): ToolResult {
         val args = try {
@@ -43,6 +44,7 @@ class ConvertTimeTool(private val clock: Clock = Clock.systemDefaultZone()) : To
         """{"type":"object","properties":{"time":{"type":"string","description":"HH:mm or yyyy-MM-dd HH:mm"},""" +
             """"from":{"type":"string"},"to":{"type":"string"}},"required":["time","from","to"]}"""
     override val tier = ToolTier.Local
+    override fun hasEffect(argsJson: String) = false
 
     override suspend fun execute(argsJson: String): ToolResult {
         val args = try {

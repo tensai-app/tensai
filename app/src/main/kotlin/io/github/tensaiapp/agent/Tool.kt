@@ -177,6 +177,22 @@ interface Tool {
     val waitsForUser: Boolean get() = false
 
     /**
+     * An ok call of this turn may run again with the same arguments: a read whose answer moves (the time, the
+     * notifications), or an action where doing it again is a real request (skip to the next track). `false`, the
+     * default: [AgentRuntime] does not run it a second time.
+     */
+    fun runsAgain(argsJson: String): Boolean = false
+
+    /**
+     * The call does something beyond reading: [AgentRuntime] runs a bounded number of those per turn. `true`, the
+     * default: only a pure read says otherwise.
+     */
+    fun hasEffect(argsJson: String): Boolean = true
+
+    /** What the model reads for a repeat of an ok call, when the runtime's own words would not fit; `null` for those. */
+    val repeatText: String? get() = null
+
+    /**
      * A short answer read off this tool's [output] (an ok result), for when the model's own answer came out empty
      * twice after it (TEN-204). `null`, the default, leaves the chat's generic line. Words-free where it can be: it
      * shows whatever the app language is.

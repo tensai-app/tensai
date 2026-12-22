@@ -110,6 +110,8 @@ class LocationTool(
     override val description = "Approximate position of the phone, only when the user asks where they are. Not for weather: call weather with place \"here\"."
     override val parametersSchema = """{"type":"object","properties":{}}"""
     override val tier = ToolTier.AndroidPermission
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
     override val waitsForUser = true
 
     override suspend fun execute(argsJson: String): ToolResult = when (val got = obtainFix(location, inForeground, clock)) {

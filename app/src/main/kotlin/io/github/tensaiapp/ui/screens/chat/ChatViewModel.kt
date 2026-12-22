@@ -1840,6 +1840,8 @@ class ChatViewModel(
         // reply, not its last call. Refused when none went through, said so (TEN-221).
         var replyCalls = 0
         var replyRefused = 0
+        // The last reply's calls have not reported one that ran yet: what is counted above is the reply's before.
+        var newCalls = false
         // The tools the turn offers, what a call written as text is told from prose by.
         var toolNames = emptyList<String>()
 
@@ -1908,9 +1910,7 @@ class ChatViewModel(
                         }
                         // Before any write: a stop landing in the middle of them must still find these calls to close.
                         if (event.calls.isNotEmpty()) {
-                            replyCalls = 0
-                            replyRefused = 0
-                            lastOk = null
+                            newCalls = true
                             callingReplyId = id
                             unanswered = event.calls
                             turn.callIds = turn.callIds + event.calls.map { it.id }
@@ -1957,6 +1957,14 @@ class ChatViewModel(
                         val replyId = callingReplyId ?: return@collect
                         withContext(NonCancellable) { chatRepository.recordToolCall(conversationId, replyId, event.outcome) }
                         unanswered = unanswered.filterNot { it.id == event.outcome.call.id }
+                        // A call that did not run says nothing of the turn: the fallback keeps what it had.
+                        if (event.outcome.status == ToolCallStatus.NotRun) return@collect
+                        if (newCalls) {
+                            newCalls = false
+                            replyCalls = 0
+                            replyRefused = 0
+                            lastOk = null
+                        }
                         replyCalls++
                         if (event.outcome.status == ToolCallStatus.Refused) replyRefused++
                         if (event.outcome.status == ToolCallStatus.Ok) lastOk = event.outcome

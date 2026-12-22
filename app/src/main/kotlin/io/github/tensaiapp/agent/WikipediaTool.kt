@@ -23,6 +23,7 @@ class WikipediaTool(
     override val parametersSchema =
         """{"type":"object","properties":{"query":{"type":"string"},"lang":{"type":"string","description":"language code like en or fr, default en"}},"required":["query"]}"""
     override val tier = ToolTier.Network
+    override fun hasEffect(argsJson: String) = false
     override val returnsUntrustedContent = true
 
     override suspend fun execute(argsJson: String): ToolResult {

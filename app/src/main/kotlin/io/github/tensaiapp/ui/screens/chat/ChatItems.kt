@@ -4,6 +4,7 @@ import io.github.tensaiapp.agent.AskUserResult
 import io.github.tensaiapp.agent.ConfirmTarget
 import io.github.tensaiapp.agent.AskUserTool
 import io.github.tensaiapp.agent.ConversationTrust
+import io.github.tensaiapp.agent.withoutBudgetNote
 import io.github.tensaiapp.data.chat.MessageEntity
 import io.github.tensaiapp.data.chat.ToolCallEntity
 import io.github.tensaiapp.data.chat.ToolCallsJson
@@ -155,7 +156,7 @@ internal fun buildChatItems(
                     call.id in allowedIds -> ConfirmDecision.Allowed
                     else -> null
                 }
-                ToolCallState.Error, ToolCallState.Timeout, ToolCallState.Dismissed -> null
+                ToolCallState.Error, ToolCallState.Timeout, ToolCallState.NotRun, ToolCallState.Dismissed -> null
             }
             when {
                 decision != null -> {
@@ -231,7 +232,7 @@ private fun toolCallUi(
         argsJson = call.argumentsJson,
         state = state,
         durationMs = row?.durationMs,
-        output = output,
+        output = output?.let(::withoutBudgetNote),
         destination = row?.destination,
         confirmed = !call.id.startsWith(WritingCallIdPrefix) && requiresConfirmation(call.name, call.argumentsJson),
     )

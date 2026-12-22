@@ -182,6 +182,7 @@ private fun statusText(state: ToolCallState): String = stringResource(
         ToolCallState.Timeout -> R.string.tool_status_timeout
         ToolCallState.Refused -> R.string.tool_status_refused
         ToolCallState.Stopped -> R.string.tool_status_stopped
+        ToolCallState.NotRun -> R.string.tool_status_not_run
         ToolCallState.Dismissed -> R.string.tool_status_dismissed
     },
 )
@@ -192,7 +193,7 @@ private fun statusColor(state: ToolCallState): Color = when (state) {
     ToolCallState.Ok -> MaterialTheme.tensaiColors.success
     ToolCallState.Error, ToolCallState.Timeout -> MaterialTheme.colorScheme.error
     ToolCallState.Refused -> MaterialTheme.tensaiColors.warning
-    ToolCallState.Stopped, ToolCallState.Dismissed -> MaterialTheme.colorScheme.onSurfaceVariant
+    ToolCallState.Stopped, ToolCallState.NotRun, ToolCallState.Dismissed -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable

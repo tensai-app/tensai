@@ -1,11 +1,14 @@
 package io.github.tensaiapp.agent
 
+import io.github.tensaiapp.data.chat.ThinkingStreamParser
 import io.github.tensaiapp.data.memory.MemoryContext
 import io.github.tensaiapp.engine.ChatMessage
 import io.github.tensaiapp.engine.DecodeEvent
 import io.github.tensaiapp.engine.DecodeRequest
 import io.github.tensaiapp.engine.DecodeStats
 import io.github.tensaiapp.engine.MessageRole
+import io.github.tensaiapp.engine.ReasoningBudget
+import io.github.tensaiapp.engine.SamplingConfig
 import io.github.tensaiapp.engine.StopReason
 import io.github.tensaiapp.engine.ToolCall
 import io.github.tensaiapp.engine.ToolChoice
@@ -26,6 +29,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 import org.json.JSONObject
+
+/** A result as its tool wrote it, without the [AgentRuntime.BudgetSpentNote] the runtime may have added. */
+internal fun withoutBudgetNote(output: String): String = output.removeSuffix("\n\n" + AgentRuntime.BudgetSpentNote)
+
+/** [used] tokens of a context of [size]. */
+data class ContextUsage(val used: Int, val size: Int)
 
 /** Starts one generation. [io.github.tensaiapp.runtime.InferenceQueue.generate] in the app, a script in tests. */
 fun interface ReplyGenerator {
@@ -80,10 +89,26 @@ fun interface ConfirmationGate {
  * of the UI or the database, so the chat and the future API server share it.
  *
  * Guards:
- * - at most [MaxToolCallsPerTurn] calls per turn. Past it the model gets one more generation with
- *   [ToolChoice.None] (tools stay in the prompt, so the KV prefix is reused) and any call it still
- *   makes is dropped, and so is a call it writes as text: only the prose around it is the reply (TEN-228, empty then, the
- *   chat says what the tools found);
+ * - a call runs while the context has room for its result ([ResultTokenBudget] and [CallOverheadTokens]) on top of
+ *   what the last generation left in it, and still keeps a reserve for the answer ([AnswerReserveTokens], plus up to
+ *   [ThinkingReserveTokens] when the reply thinks under a budget). Each call of a reply that runs takes its share before
+ *   the next is judged. The first call of a turn only needs [MinResultTokens] and [ShortAnswerTokens] (with the same
+ *   thinking), its result cut to the room there is. Whatever the room, at most [MaxToolCallsPerTurn] calls per turn; with
+ *   no figure for the context ([contextUsage] gives `null`), [FallbackToolCallsPerTurn] instead. A call over either is
+ *   not run, and once no further one fits the model gets one more generation with [ToolChoice.None] (tools stay in the
+ *   prompt, so the KV prefix is reused). When that is known at the last call of a reply, its result says so
+ *   ([BudgetSpentNote], part of the stored result like the rest of it). Any call the model still makes is dropped, and so
+ *   is a call it writes as text: only the prose around it is the reply (TEN-228, empty then, the chat says what the tools
+ *   found);
+ * - a call identical to an ok one of the turn (same tool, same arguments as JSON) is not run again, unless
+ *   [Tool.runsAgain] or the tool has since done something else ([Tool.hasEffect]: torch on, off, on). [MaxRepeatedCalls]
+ *   of them force the answer the same way. So does asking again, in the same words, for a call the user did not
+ *   approve (no card twice in a turn after a no), for an action that timed out (it may still complete), and for a read that moves ([Tool.runsAgain], no effect) after
+ *   [MaxSameReads] ok runs;
+ * - at most [MaxEffectCallsPerTurn] calls that do something ([Tool.hasEffect]) are tried per turn, whether they work
+ *   or not; lookups go on past it, and [MaxRefusedActions] actions over it force the answer;
+ * - a call not run for one of these is [ToolCallStatus.NotRun], no failure;
+ * - a forced reply thinks at most [ThinkingReserveTokens], the room kept for it;
  * - after [MaxFailedCallsInARow] calls in a row that failed ([ToolCallStatus.Error], [ToolCallStatus.Refused] or
  *   [ToolCallStatus.Timeout]),
  *   the same: one generation with [ToolChoice.None], so a small model answers instead of chaining calls
@@ -113,6 +138,8 @@ fun interface ConfirmationGate {
  * @param countTokens tokens of a text under the loaded model's tokenizer, `null` when it cannot be
  *   counted (no model, a generation holding the engine).
  * @param timeoutMs how long a call of [Tool] may run, a parameter for tests.
+ * @param contextUsage how full the context is right after a generation, `null` when it is not known (no model, an
+ *   engine that cannot say).
  * @param toolPolicy which turns get the tools: [ToolPolicy.Current] in a chat, another in the debug agent bench.
  */
 class AgentRuntime(
@@ -123,6 +150,7 @@ class AgentRuntime(
     private val timeoutMs: (Tool) -> Long = { it.tier.timeoutMs },
     private val clock: () -> Long = System::currentTimeMillis,
     private val toolPolicy: ToolPolicy = ToolPolicy.Current,
+    private val contextUsage: () -> ContextUsage? = { null },
 ) {
 
     /** The tier of the registered tool called [toolName], granted or not, `null` when there is none of that name. */
@@ -144,7 +172,7 @@ class AgentRuntime(
 
     /** [Tool.fallbackAnswer] of [outcome]'s tool, `null` for a call that was not ok or a tool with none. */
     fun fallbackAnswer(outcome: ToolCallOutcome): String? =
-        if (outcome.status != ToolCallStatus.Ok) null else registry.find(outcome.call.name)?.fallbackAnswer(outcome.output)
+        if (outcome.status != ToolCallStatus.Ok) null else registry.find(outcome.call.name)?.fallbackAnswer(withoutBudgetNote(outcome.output))
 
     /** The active tools as the prompt describes them. */
     fun definitions(): List<ToolDefinition> =
@@ -186,6 +214,16 @@ class AgentRuntime(
         }
         val history = messages.toMutableList()
         var callsMade = 0
+        var repeats = 0
+        var effects = 0
+        var actionsRefused = 0
+        val memory = TurnCalls()
+        // Why the next generation must answer, `null` while the model may call.
+        var forcedBy: ForcedBy? = null
+        // What the context keeps free for the answer while calls run, and at least for the turn's first call.
+        val thinking = minOf(request.sampling.reasoningBudget?.reasoningMaxTokens ?: 0, ThinkingReserveTokens)
+        val reserve = minOf(AnswerReserveTokens, request.sampling.maxTokens) + thinking
+        val shortReserve = minOf(ShortAnswerTokens, request.sampling.maxTokens) + thinking
         var failedInARow = 0
         var index = 0
         // The last call ended ok, so the model has something to answer from; and whether the empty answer's one retry is spent.
@@ -197,7 +235,7 @@ class AgentRuntime(
         var trust = request.messages.fold(ConversationTrust(), ::trustWith)
         val reads = TurnReads()
         while (true) {
-            val forced = callsMade >= MaxToolCallsPerTurn || failedInARow >= MaxFailedCallsInARow
+            val forced = forcedBy != null
             emit(AgentEvent.ReplyStarted(index))
             val generation = request.copy(
                 // The note rides in the last tool message, a copy for this request only (never in [history]): a trailing user
@@ -208,7 +246,11 @@ class AgentRuntime(
                 messages = if (noToolsNote) history.dropLast(1) + history.last().let { it.copy(content = it.content + "\n\n" + NoToolsNote) } else history.toList(),
                 tools = definitions,
                 toolChoice = if (forced || askedAgain) ToolChoice.None else ToolChoice.Auto,
-                sampling = if (askedAgain) request.sampling.copy(enableThinking = false, reasoningBudget = null) else request.sampling,
+                sampling = when {
+                    askedAgain -> request.sampling.copy(enableThinking = false, reasoningBudget = null)
+                    forced -> request.sampling.withThinkingCapped()
+                    else -> request.sampling
+                },
             )
             var reply = generateOnce(generator, generation)
             // Rejected before any token, so asking again is safe: once, after the queue frees.
@@ -217,6 +259,8 @@ class AgentRuntime(
                 emit(AgentEvent.Error(if (it is QueueBusyException) QueueBusyException("The model was busy with another task, the turn stopped") else it))
                 return@flow
             }
+            // Read now, before a tool runs: what the cache holds is this generation's prompt and reply.
+            val usage = contextUsage()?.takeIf { it.used > 0 && it.size > 0 }
             val turn = reply.turn?.let { bareCall(it, tools) ?: it }
             // A forced reply makes no call, but a small model may still write one as text the engine did not parse (TEN-228):
             // only its prose is the answer, whoever reads the event.
@@ -243,6 +287,7 @@ class AgentRuntime(
                     truncated = turn?.truncated ?: false,
                     retrying = askAgain,
                     raw = reply.raw.takeIf { askAgain },
+                    forcedBy = forcedBy,
                 ),
             )
             if (askAgain) {
@@ -258,23 +303,108 @@ class AgentRuntime(
             val replied = ChatMessage(MessageRole.Assistant, turn!!.content, toolCalls = calls.map { it.replayable() }, reasoning = turn!!.reasoning)
             history += replied
             trust = trustWith(trust, replied)
-            for ((i, call) in calls.withIndex()) {
-                val outcome = executeCall(call, tools, trust, overLimit = callsMade + i >= MaxToolCallsPerTurn, reads)
-                emit(AgentEvent.ToolCallFinished(outcome))
-                okCall = outcome.status == ToolCallStatus.Ok
-                when (outcome.status) {
-                    ToolCallStatus.Error, ToolCallStatus.Refused, ToolCallStatus.Timeout -> failedInARow++
-                    ToolCallStatus.Ok -> failedInARow = 0
-                    else -> Unit
+            val callLimit = if (usage == null) FallbackToolCallsPerTurn else MaxToolCallsPerTurn
+            // Tokens the results of this reply add to what [usage] counted.
+            var added = 0
+
+            fun spent(): ForcedBy? {
+                // The first call of a turn runs whenever it, something of its result and a short answer fit.
+                val needed = if (callsMade == 0) {
+                    MinResultTokens + CallOverheadTokens + shortReserve
+                } else {
+                    ResultTokenBudget + CallOverheadTokens + reserve
                 }
+                return when {
+                    callsMade >= callLimit -> ForcedBy.CallLimit
+                    usage != null && usage.used + added + needed > usage.size -> ForcedBy.Context
+                    else -> null
+                }
+            }
+            var refusedBy: ForcedBy? = null
+            for ((i, call) in calls.withIndex()) {
+                val overBudget = spent()
+                val key = callKey(call)
+                val tool = tools.firstOrNull { it.name == call.name }
+                val args = call.argumentsJson.ifBlank { "{}" }
+                val effect = tool != null && tool.hasEffect(args)
+                val repeat = if (overBudget == null) memory.refusal(key) else null
+                val overCeiling = overBudget == null && repeat == null && effect && effects >= MaxEffectCallsPerTurn
+                val skip = when {
+                    overBudget != null -> BudgetRefusal
+                    overCeiling -> EffectRefusal
+                    else -> repeat
+                }
+                val resultBudget = if (callsMade > 0 || usage == null || skip != null) {
+                    ResultTokenBudget
+                } else {
+                    minOf(ResultTokenBudget, usage.size - usage.used - added - CallOverheadTokens - shortReserve)
+                }
+                var outcome = executeCall(call, tools, trust, skip, resultBudget, reads) { if (effect) effects++ }
+                added += outcome.resultTokens + CallOverheadTokens
+                when {
+                    // What the model has to answer from is unchanged by a call that did not run.
+                    overBudget != null -> refusedBy = overBudget
+                    repeat != null -> repeats++
+                    else -> {
+                        if (overCeiling) actionsRefused++
+                        if (key != null && tool != null) memory.record(key, tool, args, outcome)
+                        callsMade++
+                        if (outcome.status != ToolCallStatus.NotRun) okCall = outcome.status == ToolCallStatus.Ok
+                        when (outcome.status) {
+                            ToolCallStatus.Error, ToolCallStatus.Refused, ToolCallStatus.Timeout -> failedInARow++
+                            ToolCallStatus.Ok -> failedInARow = 0
+                            else -> Unit
+                        }
+                    }
+                }
+                // Said in the result itself, before anyone records it: the prompt, the history and the next turn's are
+                // then the same text. A refused call already says it.
+                val answerForSpent = failedInARow < MaxFailedCallsInARow && repeats < MaxRepeatedCalls
+                if (i == calls.lastIndex && refusedBy == null && answerForSpent && spent() != null) {
+                    outcome = outcome.copy(output = outcome.output + "\n\n" + BudgetSpentNote)
+                }
+                emit(AgentEvent.ToolCallFinished(outcome))
                 val result = ChatMessage(MessageRole.Tool, outcome.output, toolCallId = call.id)
                 history += result
                 // Every result counts, an error or a refusal as much as an ok: the stored history the chat rebuilds
                 // this from keeps no status. A tool that puts third-party text in an error is covered by that.
                 trust = trustWith(trust, result)
             }
-            callsMade += calls.size
+            forcedBy = when {
+                failedInARow >= MaxFailedCallsInARow -> ForcedBy.Failures
+                repeats >= MaxRepeatedCalls -> ForcedBy.Repeats
+                else -> refusedBy ?: spent() ?: ForcedBy.CallLimit.takeIf { actionsRefused >= MaxRefusedActions }
+            }
             index++
+        }
+    }
+
+    /** The calls of a turn that are not to run again, by [callKey], and what each is told. */
+    private class TurnCalls {
+        /** Ok calls: forgotten for a tool once it has done something else. */
+        private val done = HashMap<String, String>()
+
+        /** Calls the user did not approve, and actions that timed out: nothing that happens later takes those back. */
+        private val closed = HashMap<String, String>()
+
+        /** Ok runs of each read that moves. */
+        private val reads = HashMap<String, Int>()
+
+        fun refusal(key: String?): String? = closed[key] ?: done[key]
+
+        fun record(key: String, tool: Tool, args: String, outcome: ToolCallOutcome) {
+            val effect = tool.hasEffect(args)
+            when {
+                effect && outcome.status == ToolCallStatus.Timeout -> closed[key] = TimedOutRefusal
+                // The gate's "no", not the other kind: a phone with no app for it shows no card on a retry.
+                outcome.status == ToolCallStatus.Refused && GateRefusal.matches(outcome.output) -> closed[key] = DeniedRefusal
+                outcome.status == ToolCallStatus.Ok -> {
+                    // Something was done: an earlier call of this tool may be a real request again.
+                    if (effect) done.keys.removeAll { it.startsWith("${tool.name} ") }
+                    val moves = tool.runsAgain(args)
+                    if (!moves || (!effect && reads.merge(key, 1, Int::plus)!! >= MaxSameReads)) done[key] = tool.repeatText ?: RepeatRefusal
+                }
+            }
         }
     }
 
@@ -314,6 +444,23 @@ class AgentRuntime(
     }
 
     /**
+     * The sampling of a forced reply: it thinks at most [ThinkingReserveTokens], the room kept for it. Only the sampler
+     * reads the budget, so the prompt and the KV prefix are the same. The reply's total stays, the rest goes to the
+     * answer. Thinking is never turned on, and a lower cap stands.
+     */
+    private fun SamplingConfig.withThinkingCapped(): SamplingConfig {
+        val budget = reasoningBudget
+        if (!enableThinking || (budget != null && budget.reasoningMaxTokens <= ThinkingReserveTokens)) return this
+        val total = budget?.let { it.reasoningMaxTokens + it.responseMaxTokens } ?: maxTokens
+        val thinking = minOf(ThinkingReserveTokens, total / 2)
+        if (thinking <= 0) return this
+        return copy(reasoningBudget = ReasoningBudget(thinking, total - thinking, budget?.endMarker ?: ThinkingStreamParser.CloseTag))
+    }
+
+    /** What makes two calls the same: the tool and its arguments as JSON, `null` for arguments that are not. */
+    private fun callKey(call: ToolCall): String? = canonicalJson(call.argumentsJson.ifBlank { "{}" })?.let { "${call.name} $it" }
+
+    /**
      * Every call gets an id of the runtime's own: templates and small models reuse `call_1` from one turn to the next,
      * and the chat keys its rows and pairs results by id. The `tool` message
      * answers by it. Namespaced by a per-turn id so they never repeat across turns.
@@ -331,8 +478,10 @@ class AgentRuntime(
         call: ToolCall,
         tools: List<Tool>,
         trust: ConversationTrust,
-        overLimit: Boolean,
+        skip: String?,
+        resultBudget: Int,
         reads: TurnReads,
+        onRun: () -> Unit,
     ): ToolCallOutcome {
         val tool = tools.firstOrNull { it.name == call.name }
         val startedAt = clock()
@@ -344,13 +493,11 @@ class AgentRuntime(
             durationMs: Long = 0,
             destination: String? = null,
         ): ToolCallOutcome {
-            val (output, tokens) = clip(text)
+            val (output, tokens) = clip(text, resultBudget)
             return ToolCallOutcome(call, tool?.tier, status, startedAt, durationMs, output, tokens, destination)
         }
 
-        if (overLimit) {
-            return outcome(ToolCallStatus.Error, "Error: tool call limit reached ($MaxToolCallsPerTurn per turn). Answer with what you have.")
-        }
+        if (skip != null) return outcome(ToolCallStatus.NotRun, skip)
         if (tool == null) {
             val available = tools.joinToString { it.name }.ifEmpty { "none" }
             return outcome(ToolCallStatus.Error, "Error: unknown tool '${call.name}'. Available tools: $available.")
@@ -370,6 +517,7 @@ class AgentRuntime(
             if (!approved) return outcome(ToolCallStatus.Refused, GateRefusal.text(tool.name))
         }
 
+        onRun()
         val ranFrom = clock()
         return try {
             val result = runDetached(tool, args, call.id, reads)
@@ -410,16 +558,17 @@ class AgentRuntime(
     }
 
     /**
-     * Cuts [text] to [ResultTokenBudget] tokens. Counting a huge result is itself costly, so it is
-     * first cut to [MaxResultChars] (the budget at ~4 chars per token). Then, when the engine can count,
+     * Cuts [text] to [budget] tokens ([ResultTokenBudget], less for a first call in a nearly full context). Counting a huge result is itself costly, so it is
+     * first cut to the budget at ~4 chars per token. Then, when the engine can count,
      * the real figure decides and the text is cut in proportion; when it cannot, the char cut stands
      * and the token figure is the same 4 chars per token estimate.
      */
-    private suspend fun clip(text: String): Pair<String, Int> {
+    private suspend fun clip(text: String, budget: Int): Pair<String, Int> {
         var body = text
         var cut = false
-        if (body.length > MaxResultChars) {
-            body = body.take(MaxResultChars)
+        val maxChars = budget * CharsPerToken
+        if (body.length > maxChars) {
+            body = body.take(maxChars)
             cut = true
         }
         val counted = try {
@@ -429,23 +578,82 @@ class AgentRuntime(
         } catch (e: Exception) {
             null
         }
-        if (counted != null && counted > ResultTokenBudget) {
-            body = body.take(body.length * ResultTokenBudget / counted)
+        if (counted != null && counted > budget) {
+            body = body.take(body.length * budget / counted)
             cut = true
         }
-        val tokens = minOf(counted ?: ((body.length + CharsPerToken - 1) / CharsPerToken), ResultTokenBudget)
+        val tokens = minOf(counted ?: ((body.length + CharsPerToken - 1) / CharsPerToken), budget)
         return (if (cut) body + TruncationMark else body) to tokens
     }
 
     companion object {
-        /** Calls per turn, then the model has to answer. */
-        const val MaxToolCallsPerTurn = 5
+        /** Calls per turn whatever the room left, then the model has to answer. */
+        const val MaxToolCallsPerTurn = 20
+
+        /** Calls per turn when how full the context is cannot be told. */
+        const val FallbackToolCallsPerTurn = 5
+
+        /** Calls that do something ([Tool.hasEffect]) tried per turn, whatever the room. */
+        const val MaxEffectCallsPerTurn = 5
+
+        /** Ok runs of the same read that moves ([Tool.runsAgain]) in a turn, then it is a repeat. */
+        const val MaxSameReads = 3
+
+        /** Actions refused over [MaxEffectCallsPerTurn], then the model has to answer. */
+        const val MaxRefusedActions = 2
+
+        /** Calls not run as repeats in a turn, then the model has to answer. */
+        const val MaxRepeatedCalls = 2
 
         /** Failed calls in a row, then the model has to answer. */
         const val MaxFailedCallsInARow = 2
 
         /** Tokens of one tool result the model sees. */
         const val ResultTokenBudget = 512
+
+        /** Tokens of a call around its result: the call as the model writes it and the template's markup of both. */
+        const val CallOverheadTokens = 64
+
+        /** Tokens of the context no result may take, so there is room to answer: about 350 words. */
+        const val AnswerReserveTokens = 512
+
+        /**
+         * Kept on top for the thinking before that answer, up to the reply's own reasoning cap. Not the whole cap: up to
+         * 1024 tokens held back would leave a 4096 context no room for a call once the tools are in the prompt.
+         */
+        const val ThinkingReserveTokens = ReasoningBudget.SimpleReasoningTokens
+
+        /** The least of a first call's result worth running it for. */
+        const val MinResultTokens = 64
+
+        /** The least answer left after a first call. */
+        const val ShortAnswerTokens = 128
+
+        /** What a call over the budget gets instead of running. */
+        private const val BudgetRefusal =
+            "Not run: no more tool calls fit in this turn. Answer now with what you have found, and say what is left to look for."
+
+        /** What a repeat of an ok call gets instead of running: true of a lookup and of an action. */
+        private const val RepeatRefusal =
+            "Not run: this exact call was already made in this turn and succeeded, so it was not done again. Its result is above."
+
+        private const val DeniedRefusal =
+            "Not run: the user did not approve this exact call earlier in this turn, so it was not done. Do not ask again."
+
+        private const val TimedOutRefusal =
+            "Not run: this exact call timed out earlier in this turn and may still complete, so it was not started again."
+
+        /** What an action over [MaxEffectCallsPerTurn] gets instead of running. */
+        private const val EffectRefusal =
+            "Not run: this turn has already tried $MaxEffectCallsPerTurn actions, the most it may. This one was not tried. " +
+                "Answer now, saying what was done and what was not."
+
+        /**
+         * Ends the result of the last call that fit, when no refused call said it. It stays in the history, so it is
+         * worded to hold in a later turn too.
+         */
+        internal const val BudgetSpentNote =
+            "(tensai: no further tool call fit after this one. The answer to that request uses what was found and says what is left to look for.)"
 
         private const val QueueRetryPauseMs = 250L
 
@@ -454,8 +662,8 @@ class AgentRuntime(
          * take the absence of a call for the absence of tools. Plain and generic: no tool name, no prompt or model case.
          */
         private const val NoToolsNote =
-            "No tool is available any more, do not write a tool call. Answer now in plain text from what you have already read; " +
-                "if it was not enough, say what you could not find."
+            "No tool call can be made in this answer, do not write one. Answer now in plain text from what you have already read; " +
+                "if it was not enough, say what you could not find or have left to look for."
 
         /** How an empty answer can end without being asked for again: stopped, failed, or no room left in the context. */
         private val NoSecondAsk: Set<StopReason?> =
@@ -464,7 +672,6 @@ class AgentRuntime(
         private val toolScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         private const val CharsPerToken = 4
-        private const val MaxResultChars = ResultTokenBudget * CharsPerToken
         private const val TruncationMark = "\n[truncated]"
     }
 }

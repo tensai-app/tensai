@@ -93,6 +93,24 @@ class ChatItemsTest {
         }
     }
 
+    /** Reloaded from storage: a call that did not run reads so, and the runtime's note on a result is not shown. */
+    @Test
+    fun aStoredSkippedCallReadsNotRunAndTheBudgetNoteIsHidden() {
+        val asked = message("assistant", "", listOf(call("c1", "datetime"), call("c2", "datetime")), id = "a1")
+        val messages = listOf(
+            message("user", "go"),
+            asked,
+            message("tool", "the time\n\n" + AgentRuntime.BudgetSpentNote, toolCallId = "c1"),
+            message("tool", "Not run.", toolCallId = "c2"),
+        )
+
+        val items = build(messages, listOf(row("a1", "c1", "datetime"), row("a1", "c2", "datetime", status = "not_run")))
+
+        val calls = items.filterIsInstance<ToolLineItem>().single().calls
+        assertEquals(listOf(ToolCallState.Ok, ToolCallState.NotRun), calls.map { it.state })
+        assertEquals("the time", calls.first().output)
+    }
+
     /** TEN-185: a placeholder call is a plain running line even when its name resolves to a gated tool, and keeps its line's key. */
     @Test
     fun aCallStillBeingWrittenIsNeverGatedAndTheLineKeepsItsKey() {

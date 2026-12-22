@@ -43,6 +43,7 @@ class SearchChatsTool(
     override val parametersSchema =
         """{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"max 10"}},"required":["query"]}"""
     override val tier = ToolTier.Local
+    override fun hasEffect(argsJson: String) = false
     override val returnsUntrustedContent = true
     override fun returnsPersonalContent(argsJson: String) = true
 

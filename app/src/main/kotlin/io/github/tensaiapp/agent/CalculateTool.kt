@@ -13,6 +13,7 @@ class CalculateTool : Tool {
     override val parametersSchema =
         """{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}"""
     override val tier = ToolTier.Local
+    override fun hasEffect(argsJson: String) = false
 
     override suspend fun execute(argsJson: String): ToolResult {
         val args = try {

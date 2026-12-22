@@ -477,6 +477,12 @@ class MediaControlTool(private val phone: PhoneActions) : Tool {
         """{"type":"object","properties":{"action":{"type":"string","enum":["play","pause","play_pause","next","previous"]}},"required":["action"]}"""
     override val tier = ToolTier.PhoneAction
 
+    /** Skipping and toggling again is a real request; `play` and `pause` twice is not. */
+    override fun runsAgain(argsJson: String): Boolean {
+        val action = runCatching { JSONObject(argsJson).stringArg("action")?.lowercase() }.getOrNull()
+        return action in setOf(MediaKey.Next.argName, MediaKey.Previous.argName, MediaKey.PlayPause.argName)
+    }
+
     override suspend fun execute(argsJson: String): ToolResult {
         val raw = try {
             parseArgs(argsJson).requiredString("action")

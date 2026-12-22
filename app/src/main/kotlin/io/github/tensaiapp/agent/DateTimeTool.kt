@@ -25,6 +25,8 @@ class DateTimeTool(private val clock: Clock? = null) : Tool {
     override val parametersSchema =
         """{"type":"object","properties":{"timezone":{"type":"string","description":"Only for another place, e.g. Asia/Tokyo. Omit for the user's local time."}}}"""
     override val tier = ToolTier.Local
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
 
     override suspend fun execute(argsJson: String): ToolResult {
         val args = try {

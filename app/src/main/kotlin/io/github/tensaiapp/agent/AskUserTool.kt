@@ -75,6 +75,8 @@ class AskUserTool(private val gate: AskUserGate) : Tool {
     override val parametersSchema =
         """{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"multiple":{"type":"boolean"}},"required":["question","options"]}"""
     override val tier = ToolTier.Local
+    override val repeatText = "Not run: the user already answered, or closed, this question above."
+    override fun hasEffect(argsJson: String) = false
     override val waitsForUser = true
 
     /** What [parse] reads out of the arguments. */

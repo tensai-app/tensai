@@ -67,6 +67,7 @@ class WebSearchTool(
     override val parametersSchema =
         """{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","description":"max ${WebToolLimits.MaxLimit}"}},"required":["query"]}"""
     override val tier = ToolTier.Network
+    override fun hasEffect(argsJson: String) = false
     override val returnsUntrustedContent = true
 
     override suspend fun execute(argsJson: String): ToolResult {
@@ -153,6 +154,7 @@ class WebFetchTool(
     override val parametersSchema =
         """{"type":"object","properties":{"url":{"type":"string"},"focus":{"type":"string","description":"a few words: what to find"}},"required":["url"]}"""
     override val tier = ToolTier.Network
+    override fun hasEffect(argsJson: String) = false
     override val returnsUntrustedContent = true
 
     override fun requiresConfirmation(argsJson: String, trust: ConversationTrust): Boolean {

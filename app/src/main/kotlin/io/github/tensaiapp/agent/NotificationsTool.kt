@@ -270,6 +270,8 @@ class ReadNotificationsTool(
             """"since_minutes":{"type":"integer","description":"How far back, default 120."},""" +
             """"limit":{"type":"integer","description":"How many at most, default 10, up to 30."}}}"""
     override val tier = ToolTier.PersonalData
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
     override val returnsUntrustedContent = true
 
     override suspend fun execute(argsJson: String): ToolResult {

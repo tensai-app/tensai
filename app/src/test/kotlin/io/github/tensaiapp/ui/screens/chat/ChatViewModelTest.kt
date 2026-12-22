@@ -1831,7 +1831,7 @@ class ChatViewModelTest {
         agentRuntime = AgentRuntime(ToolRegistry(listOf(eraser())), gate = ConfirmationGate { _, _ -> false })
         loadFakeModel(supportsTools = true)
         engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""))
-        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":1}"""))
+        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":2}"""))
         engine.scriptQueue += answerReply("<tool_call> <function=web_search> <parameter=query> Lyon current weather </tool_call>")
         // Asked once more (TEN-233), and it wrote the call again.
         engine.scriptQueue += answerReply("<tool_call> <function=web_search> <parameter=query> Lyon current weather </tool_call>")
@@ -1861,6 +1861,35 @@ class ChatViewModelTest {
 
         assertEquals(listOf("ok", "refused"), chatDao.toolCalls.map { it.status })
         assertEquals(toolFallbackMessage(java.util.Locale.getDefault().language), chatDao.observeMessages(id).first().last().content)
+    }
+
+    /**
+     * A call that did not run says nothing of the turn: the closing line still reads the call that did, and the stored
+     * row, reloaded, reads "not run".
+     */
+    @Test
+    fun aSkippedCallLeavesTheFallbackToTheCallThatRan() = runBlocking {
+        val answering = object : Tool {
+            override val name = "note"
+            override val description = "test tool"
+            override val parametersSchema = """{"type":"object","properties":{}}"""
+            override val tier = ToolTier.Local
+            override fun fallbackAnswer(output: String) = "noted: $output"
+            override suspend fun execute(argsJson: String) = ToolResult.ok("42")
+        }
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(answering)))
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += toolCallsReply(ToolCall("c1", "note", "{}"))
+        engine.scriptQueue += toolCallsReply(ToolCall("c2", "note", "{}"))
+        engine.scriptQueue += answerReply("")
+        engine.scriptQueue += answerReply("")
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("note it")
+        awaitGeneration()
+
+        assertEquals(listOf("ok", "not_run"), chatDao.toolCalls.map { it.status })
+        assertEquals("noted: 42", chatDao.observeMessages(id).first().last().content)
     }
 
     /** TEN-225: a reply whose every call was refused still reads as refused. */
@@ -2646,7 +2675,7 @@ class ChatViewModelTest {
         agentRuntime = AgentRuntime(ToolRegistry(listOf(eraser)), gate = confirmationGate)
         loadFakeModel(supportsTools = true)
         engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""))
-        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":1}"""))
+        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":2}"""))
         engine.scriptQueue += answerReply("Left it alone.")
         engine.scriptQueue += answerReply("Hello.")
         val a = chatRepository.createConversation(modelId = null)
@@ -2674,7 +2703,7 @@ class ChatViewModelTest {
         agentRuntime = AgentRuntime(ToolRegistry(listOf(eraser)), gate = confirmationGate)
         loadFakeModel(supportsTools = true)
         engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""))
-        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":1}"""))
+        engine.scriptQueue += toolCallsReply(ToolCall("c2", "erase", """{"id":2}"""))
         engine.scriptQueue += answerReply("Erased.")
         val a = chatRepository.createConversation(modelId = null)
         val viewModelA = newViewModel(a)
@@ -2703,7 +2732,7 @@ class ChatViewModelTest {
         askRuntime()
         loadFakeModel(supportsTools = true)
         engine.scriptQueue += toolCallsReply(askCall)
-        engine.scriptQueue += toolCallsReply(askCall.copy(id = "c2"))
+        engine.scriptQueue += toolCallsReply(askCall.copy(id = "c2", argumentsJson = """{"question":"Draft it now?","options":["Yes","No"]}"""))
         engine.scriptQueue += answerReply("Drafting to Jade Martin.")
         engine.scriptQueue += answerReply("Hello.")
         val a = chatRepository.createConversation(modelId = null)

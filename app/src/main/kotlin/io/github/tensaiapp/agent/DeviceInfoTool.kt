@@ -28,6 +28,8 @@ class DeviceInfoTool(private val source: DeviceInfoSource) : Tool {
     override val description = "Battery, charging, free storage and RAM, network type, Android version and phone model."
     override val parametersSchema = """{"type":"object","properties":{}}"""
     override val tier = ToolTier.Local
+    override fun runsAgain(argsJson: String) = true
+    override fun hasEffect(argsJson: String) = false
 
     override suspend fun execute(argsJson: String): ToolResult = ToolResult.ok(format(source.read()))
 

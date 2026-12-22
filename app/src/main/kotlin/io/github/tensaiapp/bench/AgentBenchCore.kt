@@ -9,6 +9,7 @@ import io.github.tensaiapp.agent.Tool
 import io.github.tensaiapp.agent.ToolCallStatus
 import io.github.tensaiapp.agent.ToolPolicy
 import io.github.tensaiapp.agent.ConversationTrust
+import io.github.tensaiapp.agent.ForcedBy
 import io.github.tensaiapp.agent.FetchUrls
 import io.github.tensaiapp.agent.ToolTier
 import io.github.tensaiapp.agent.WebSearchTool
@@ -578,6 +579,7 @@ class RefusingGate : ConfirmationGate {
  * @param reasoning the reasoning the engine split out of the turn's replies, `null` for none. Same as [reply].
  * @param callErrors what the model was told for each of [calls] that ended in [ToolCallStatus.Error], by call id: a
  *   call the verdict counts as made, whose result gave the model nothing to answer from. Logged on its call.
+ * @param notRun the same for the calls the runtime did not run ([ToolCallStatus.NotRun]): apart, they are no tool error.
  * @param answer [reply] against the prompt's [BenchPrompt.answer], whatever the [verdict]: a right call can still be
  *   answered wrong.
  * @param emptyRaw what the model wrote, think tags included, when an answer after a tool came out empty and the runtime
@@ -585,6 +587,7 @@ class RefusingGate : ConfirmationGate {
  * @param writtenRetryRaw the same for the other retry (TEN-233): the forced answer held only a call written as text, so
  *   the runtime asked again with the no-tools note. Apart from [emptyRaw] so `asked_again` keeps its meaning across
  *   runs; the line logs `asked_again_written`.
+ * @param forcedBy why the turn's answer was forced ([ForcedBy]), `null` when the model ended it itself.
  * @param web what the turn read on the web, `null` outside a web run ([BenchPromptList.runsWeb]). The line logs its
  *   counts (`wikipedia` included), the fetched hosts and the citation.
  */
@@ -610,10 +613,12 @@ data class BenchResult(
     val reply: String? = null,
     val reasoning: String? = null,
     val callErrors: Map<String, String> = emptyMap(),
+    val notRun: Map<String, String> = emptyMap(),
     val answer: AnswerOutcome = AnswerOutcome.Unchecked,
     val emptyRaw: String? = null,
     val writtenRetryRaw: String? = null,
     val web: BenchWeb? = null,
+    val forcedBy: ForcedBy? = null,
 ) {
     /** One JSON line for logcat, arguments cut to [MaxArgsChars]. */
     fun toLogLine(): String = buildJsonObject {
@@ -630,6 +635,7 @@ data class BenchResult(
                         put("name", call.name)
                         put("args", call.argumentsJson.let { if (it.length > MaxArgsChars) it.take(MaxArgsChars) + "..." else it })
                         callErrors[call.id]?.let { put("error", if (it.length > MaxArgsChars) it.take(MaxArgsChars) + "..." else it) }
+                        notRun[call.id]?.let { put("not_run", if (it.length > MaxArgsChars) it.take(MaxArgsChars) + "..." else it) }
                     })
                 }
             },
@@ -648,6 +654,7 @@ data class BenchResult(
         put("total_ms", totalMs)
         put("stop", stopReason)
         if (prefixCold) put("prefix_cold", true)
+        forcedBy?.let { put("forced", it.name) }
         if (emptyRaw != null) put("asked_again", true)
         if (writtenRetryRaw != null) put("asked_again_written", true)
         if (namedInText.isNotEmpty()) put("named_in_text", JsonArray(namedInText.map { JsonPrimitive(it) }))
@@ -871,6 +878,7 @@ class BenchRunner(
         var reasoning: String? = null
         var emptyRaw: String? = null
         var writtenRetryRaw: String? = null
+        var forcedBy: ForcedBy? = null
         val reasonings = mutableListOf<String>()
         val replyTexts = mutableListOf<String>()
         val calls = mutableListOf<ToolCall>()
@@ -878,6 +886,7 @@ class BenchRunner(
         var opened = emptyList<String>()
         val truncatedCalls = mutableListOf<String>()
         val callErrors = LinkedHashMap<String, String>()
+        val notRun = LinkedHashMap<String, String>()
         val sourceUrls = LinkedHashSet<String>()
         var tokens = 0
         var stopReason: String? = null
@@ -898,6 +907,7 @@ class BenchRunner(
                         if (event.writtenCallText != null) writtenRetryRaw = event.raw else emptyRaw = event.raw
                     }
                     calls += event.calls
+                    forcedBy = event.forcedBy
                     // The last name may be cut short: only a tool the prompt offered counts.
                     if (event.truncated && event.calls.isEmpty()) truncatedCalls += opened.filter { it in available }
                     if (event.calls.isEmpty()) (event.writtenCallText ?: event.content)?.let { named += toolsNamedInText(it, available) }
@@ -908,6 +918,7 @@ class BenchRunner(
                 }
                 is AgentEvent.ToolCallFinished -> {
                     if (event.outcome.status == ToolCallStatus.Error) callErrors[event.outcome.call.id] = event.outcome.output
+                    if (event.outcome.status == ToolCallStatus.NotRun) notRun[event.outcome.call.id] = event.outcome.output
                     if (web) sourceUrls += BenchWeb.linksOf(event.outcome.call.name, event.outcome.output)
                 }
                 is AgentEvent.Error -> error = event.cause
@@ -942,10 +953,12 @@ class BenchRunner(
             reply = reply,
             reasoning = reasonings.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             callErrors = callErrors,
+            notRun = notRun,
             answer = AnswerOutcome.of(prompt.answer, reply, stopReason, failed = error != null),
             emptyRaw = emptyRaw,
             writtenRetryRaw = writtenRetryRaw,
             web = if (web) BenchWeb.of(calls, sourceUrls, reply) else null,
+            forcedBy = forcedBy,
         )
     }
 
