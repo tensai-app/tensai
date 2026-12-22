@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -223,20 +224,31 @@ fun MessageBubble(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
-                    message.stats?.let { StatsChip(it) }
-                    // Exhaustive over one field, so the row can only ever carry one of these —
-                    // "generation failed" and "stopped" answer the same question and cannot both
-                    // be the answer. See ReplyEnding.
-                    when (message.ending) {
-                        ReplyEnding.Normal -> Unit
-                        ReplyEnding.Failed -> EndingChip(
-                            text = stringResource(R.string.chat_reply_failed),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        ReplyEnding.Stopped -> EndingChip(
-                            text = stringResource(R.string.chat_reply_stopped),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    // The chips take what the buttons leave (TEN-239): a weighted child is measured last, so a long chip
+                    // wraps inside its share instead of pushing Copy and Regenerate out, and two chips that do not fit
+                    // side by side stack. Left out when there is no chip, its spacing would shift the buttons.
+                    if (message.stats != null || message.ending != ReplyEnding.Normal) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            message.stats?.let { StatsChip(it) }
+                            // Exhaustive over one field, so the row can only ever carry one of these —
+                            // "generation failed" and "stopped" answer the same question and cannot both
+                            // be the answer. See ReplyEnding.
+                            when (message.ending) {
+                                ReplyEnding.Normal -> Unit
+                                ReplyEnding.Failed -> EndingChip(
+                                    text = stringResource(R.string.chat_reply_failed),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                ReplyEnding.Stopped -> EndingChip(
+                                    text = stringResource(R.string.chat_reply_stopped),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                     if (showCopy && copyText != null) {
                         IconButton(onClick = { copy(copyText) }, modifier = Modifier.size(28.dp)) {
