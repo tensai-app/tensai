@@ -370,6 +370,9 @@ data class ConversationSettings(
 private fun ConversationEntity?.settings(): ConversationSettings =
     if (this == null) ConversationSettings() else ConversationSettings(samplingJson, systemPrompt, enableThinking, toolsEnabled, createdAt)
 
+/** The chat's rows, and whether it has read personal data (see [buildChatItems]): one read of the store for both. */
+data class ChatList(val items: List<ChatItem>, val readPersonal: Boolean)
+
 /**
  * Drives a single conversation's chat screen (TEN-32): streams [ChatRepository]'s persisted
  * messages, and turns [InferenceQueue.generate] events into DB writes as a reply streams in.
@@ -459,9 +462,9 @@ class ChatViewModel(
      * a chat looks the same running or reopened; only the live parts (a call still running, the card waiting
      * for its answer) come from this process. Built off the main thread. Empty for a draft.
      */
-    val items: Flow<List<ChatItem>> = _conversationId.flatMapLatest { id ->
+    val chat: Flow<ChatList> = _conversationId.flatMapLatest { id ->
         if (id == null) {
-            flowOf(emptyList())
+            flowOf(ChatList(emptyList(), readPersonal = false))
         } else {
             combine(
                 chatRepository.observeMessages(id),
@@ -470,10 +473,17 @@ class ChatViewModel(
                 combine(confirmationGate.pending, confirmationGate.targets, ::Pair),
                 confirmationGate.allowed,
             ) { stored, calls, running, (pending, targets), allowed ->
-                buildChatItems(stored, calls, id in running, pending.keys, allowed, targets, agentRuntime::requiresConfirmation, agentRuntime::trustWith, ::callsOf)
+                var readPersonal = true
+                val items = buildChatItems(stored, calls, id in running, pending.keys, allowed, targets, agentRuntime::requiresConfirmation, agentRuntime::trustWith, ::callsOf) {
+                    readPersonal = it
+                }
+                ChatList(items, readPersonal)
             }.flowOn(Dispatchers.Default)
         }
     }
+
+    /** The rows of [chat] alone. */
+    val items: Flow<List<ChatItem>> = chat.map { it.items }
 
     /** This conversation's messages, oldest first, mapped for display (see [toUi]): the message rows of [items], one subscription to the store. */
     val messages: Flow<List<ChatMessageUi>> = items.map { list -> list.filterIsInstance<MessageItem>().map { it.message } }

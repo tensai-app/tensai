@@ -83,6 +83,7 @@ data class AskAnswerItem(override val key: String, val question: String, val ans
  * @param requiresConfirmation [io.github.tensaiapp.agent.AgentRuntime.requiresConfirmation], read with what [trustWith]
  *   (the runtime's own fold) gives before the call, see [trustBeforeCalls]: a card shows exactly for the calls the gate
  *   was asked about.
+ * @param onReadPersonal gets [ConversationTrust.readPersonal] once every message is in, from the same fold.
  * @param decode the calls of an assistant message, [ToolCallsJson.decode] unless the caller caches it.
  */
 internal fun buildChatItems(
@@ -95,6 +96,7 @@ internal fun buildChatItems(
     requiresConfirmation: (tool: String, argsJson: String, trust: ConversationTrust) -> Boolean,
     trustWith: (trust: ConversationTrust, message: ChatMessage) -> ConversationTrust = { trust, _ -> trust },
     decode: (MessageEntity) -> List<ToolCall> = { ToolCallsJson.decode(it.toolCallsJson) },
+    onReadPersonal: (Boolean) -> Unit = {},
 ): List<ChatItem> {
     val rows = toolCalls.associateBy { it.messageId to it.callId }
     val calls = HashMap<String, List<ToolCall>>()
@@ -125,6 +127,7 @@ internal fun buildChatItems(
     }
 
     val trust = trustBeforeCalls(messages, trustWith)
+    onReadPersonal(trust.end.readPersonal)
     for (message in messages) {
         if (message.role != "user" && message.role != "assistant") continue
         message.toUi()?.let {
@@ -182,6 +185,8 @@ private class CallTrust(
     val before: Map<Pair<String, String>, ConversationTrust>,
     /** By assistant message, after its last result: for a call with none yet (running, or waiting on its card). */
     val afterReply: Map<String, ConversationTrust>,
+    /** Once every message is in. */
+    val end: ConversationTrust,
 )
 
 /**
@@ -209,7 +214,7 @@ private fun trustBeforeCalls(
         }
         caller?.let { afterReply[it] = trust }
     }
-    return CallTrust(before, afterReply)
+    return CallTrust(before, afterReply, trust)
 }
 
 private fun toolCallUi(

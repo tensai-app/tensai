@@ -77,6 +77,7 @@ import io.github.tensaiapp.download.DownloadError
 import io.github.tensaiapp.hf.HfError
 import io.github.tensaiapp.hf.HfRepoDetail
 import io.github.tensaiapp.runtime.RuntimeGraph
+import io.github.tensaiapp.ui.components.LinkDialogHost
 import io.github.tensaiapp.ui.components.MarkdownText
 import io.github.tensaiapp.ui.components.TensaiBadge
 import io.github.tensaiapp.ui.components.TensaiBadgeTone
@@ -264,7 +265,7 @@ private fun RepoBody(
 
         (state.readme as? ReadmeState.Loaded)?.let { readme ->
             Eyebrow(stringResource(R.string.repo_readme))
-            ReadmeCard(readme.text, expanded = state.readmeExpanded, onToggle = onToggleReadme)
+            LinkDialogHost(readPersonal = false) { ReadmeCard(readme.text, expanded = state.readmeExpanded, onToggle = onToggleReadme) }
         }
         if (pageUrl != null) {
             Row(

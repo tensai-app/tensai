@@ -4,6 +4,9 @@ import io.github.tensaiapp.agent.AgentRuntime
 import io.github.tensaiapp.agent.ConfirmationGate
 import io.github.tensaiapp.agent.ReplyGenerator
 import io.github.tensaiapp.agent.ToolTier
+import io.github.tensaiapp.agent.ToolResult
+import io.github.tensaiapp.agent.Tool
+import io.github.tensaiapp.agent.ConversationTrust
 import io.github.tensaiapp.agent.html
 import io.github.tensaiapp.agent.ConfirmTarget
 import io.github.tensaiapp.agent.FakeHttp
@@ -526,5 +529,29 @@ class ChatItemsTest {
             .run(DecodeRequest(history), generator).toList()
 
         assertEquals(listOf(built), asked)
+    }
+
+    @Test
+    fun aChatHasReadPersonalDataOnceSuchAResultIsStored() {
+        val inbox = object : Tool {
+            override val name = "inbox"
+            override val tier = ToolTier.PersonalData
+            override val description = "stub"
+            override val parametersSchema = """{"type":"object","properties":{}}"""
+            override suspend fun execute(argsJson: String) = ToolResult.ok("")
+        }
+        val trustWith = { trust: ConversationTrust, message: ChatMessage -> trust.with(message) { inbox } }
+        val asked = listOf(message("user", "read it"), message("assistant", "", listOf(call("c", "inbox")), id = "a"))
+
+        fun readPersonal(messages: List<MessageEntity>): Boolean? {
+            var read: Boolean? = null
+            buildChatItems(messages, emptyList(), false, emptySet(), emptyList(), requiresConfirmation = { _, _, _ -> false }, trustWith = trustWith) {
+                read = it
+            }
+            return read
+        }
+
+        assertEquals(false, readPersonal(asked))
+        assertEquals(true, readPersonal(asked + message("tool", "code 1234", toolCallId = "c")))
     }
 }

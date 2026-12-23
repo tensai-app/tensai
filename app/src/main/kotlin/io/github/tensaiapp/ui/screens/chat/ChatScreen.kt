@@ -72,6 +72,7 @@ import io.github.tensaiapp.runtime.QueueState
 import io.github.tensaiapp.runtime.residentModel
 import io.github.tensaiapp.ui.components.AskAnswerBubble
 import io.github.tensaiapp.ui.components.InputPill
+import io.github.tensaiapp.ui.components.LinkDialogHost
 import io.github.tensaiapp.ui.components.SuggestionChips
 import io.github.tensaiapp.ui.components.MessageBubble
 import io.github.tensaiapp.ui.components.ToolLine
@@ -153,7 +154,8 @@ fun ChatScreen(
 
     val messages by viewModel.messages.collectAsState(initial = null)
     // What the list draws: the messages with the tool lines and confirmation cards between them (TEN-173).
-    val items by viewModel.items.collectAsState(initial = null)
+    val chat by viewModel.chat.collectAsState(initial = null)
+    val items = chat?.items
     // The question the model waits on (TEN-187): its card takes the input pill's place while it is open.
     val question by viewModel.pendingQuestion.collectAsState(initial = null)
     // The tool line whose calls the sheet shows, by key: the sheet reads its calls from the live items.
@@ -292,7 +294,8 @@ fun ChatScreen(
                 if (sawEmpty) fade else snap(),
                 label = "messages",
             )
-            if (currentItems != null && currentItems.isNotEmpty()) {
+            // The host is above the list, a tapped link's dialog outlives its item. No chat read yet: it asks.
+            if (currentItems != null && currentItems.isNotEmpty()) LinkDialogHost(chat?.readPersonal ?: true) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize().alpha(listAlpha),

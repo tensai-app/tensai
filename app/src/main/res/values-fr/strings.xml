@@ -313,6 +313,11 @@
     <string name="chat_copy">Copier</string>
     <string name="chat_copy_reply">Copier la réponse</string>
     <string name="chat_copied">Copié</string>
+    <string name="link_dialog_title">Ouvrir ce lien ?</string>
+    <string name="link_dialog_body">Il s\'ouvrira dans votre navigateur. Vérifiez d\'abord le site.</string>
+    <string name="link_dialog_copy">Copier l\'adresse</string>
+    <string name="link_dialog_open">Ouvrir</string>
+    <string name="link_dialog_reads_as">Se lit %1$s, qui peut imiter un autre site</string>
     <string name="chat_settings_title">Paramètres de la conversation</string>
     <string name="context_ring_description">Contexte utilisé à %1$d%%, %2$s sur %3$s tokens</string>
     <string name="context_ring_no_model">Contexte, aucun modèle chargé</string>

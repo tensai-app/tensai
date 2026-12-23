@@ -20,18 +20,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -154,9 +159,8 @@ enum class MarkdownHeadings {
 
 /**
  * Renders [markdown] as Compose UI (TEN-33): headings, paragraphs with bold/italic/inline code,
- * fenced/indented code blocks (mono, copy button), bullet/ordered lists, links (opened via
- * [androidx.compose.ui.platform.LocalUriHandler], the default behavior of a [LinkAnnotation.Url]
- * span) and GFM tables (horizontally scrollable). Inline `$…$` maths are resolved on the way —
+ * fenced/indented code blocks (mono, copy button), bullet/ordered lists, web links (the address is shown before
+ * they open, see [opensDirectly]) and GFM tables (horizontally scrollable). Inline `$…$` maths are resolved on the way —
  * see [mathSpans], which decides what is a formula and what is a dollar sign.
  *
  * Backed by [commonmark](https://github.com/commonmark/commonmark-java) rather than a ready-made
@@ -176,7 +180,7 @@ enum class MarkdownHeadings {
  *
  * @param style the body copy every paragraph, list and table cell is drawn at — and, when
  *   [headings] is [MarkdownHeadings.Compact], what headings are sized from.
- * @param headings see [MarkdownHeadings]. [ThinkingBlock] is the one caller that compacts them.
+ * @param headings see [MarkdownHeadings]. [ThinkingBlock] and the update card compact them.
  */
 @Composable
 fun MarkdownText(
@@ -186,11 +190,39 @@ fun MarkdownText(
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     headings: MarkdownHeadings = MarkdownHeadings.Display,
 ) {
+    val ask = LocalAskLink.current
+    if (ask == null) {
+        // Nothing above holds the dialog: this text does.
+        LinkDialogHost(LocalChatReadPersonal.current) { MarkdownText(markdown, modifier, color, style, headings) }
+        return
+    }
     val document = remember(markdown) { parseMarkdown(markdown) }
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        document.children().forEach { block -> MarkdownBlock(node = block, color = color, style = style, headings = headings) }
+    val readPersonal by rememberUpdatedState(LocalChatReadPersonal.current)
+    val uriHandler by rememberUpdatedState(LocalUriHandler.current)
+    val onLinkTap = remember(ask) {
+        LinkTap { text, destination ->
+            val url = webAddress(destination) ?: return@LinkTap
+            when (linkTapAction(text, destination, readPersonal)) {
+                LinkTapAction.Open -> uriHandler.openLink(url)
+                LinkTapAction.Ask -> ask(destination)
+                LinkTapAction.Nothing -> Unit
+            }
+        }
+    }
+    CompositionLocalProvider(LocalLinkTap provides onLinkTap) {
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            document.children().forEach { block -> MarkdownBlock(node = block, color = color, style = style, headings = headings) }
+        }
     }
 }
+
+/** A tap on a link, with the [text] the reader saw for it. */
+internal fun interface LinkTap {
+    fun tap(text: String, destination: String)
+}
+
+/** Outside a [MarkdownText] a tap does nothing, never the default handler's direct open. */
+private val LocalLinkTap = staticCompositionLocalOf { LinkTap { _, _ -> } }
 
 @Composable
 private fun MarkdownBlock(node: Node, color: Color, style: TextStyle, headings: MarkdownHeadings, modifier: Modifier = Modifier) {
@@ -242,6 +274,7 @@ private fun MarkdownParagraph(node: Node, color: Color, style: TextStyle, modifi
             scope = scope,
             codeBackground = MaterialTheme.colorScheme.surfaceVariant,
             linkColor = MaterialTheme.colorScheme.primary,
+            onLinkTap = LocalLinkTap.current,
         )
     }
     if (text.isNotBlank()) Text(text = text, style = style, color = color, modifier = modifier)
@@ -261,10 +294,11 @@ internal fun paragraphAroundMaths(
     scope: DisplayMathScope,
     codeBackground: Color,
     linkColor: Color,
+    onLinkTap: LinkTap,
 ): AnnotatedString = buildAnnotatedString {
-    appendInlineNodes(node.firstChild, codeBackground, linkColor, stopAt = scope.open)
+    appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap, stopAt = scope.open)
     appendMathSpans(scope.spans)
-    appendInlineNodes(scope.close.next, codeBackground, linkColor)
+    appendInlineNodes(scope.close.next, codeBackground, linkColor, onLinkTap)
 }
 
 /**
@@ -426,8 +460,12 @@ private fun MarkdownTable(node: TableBlock, color: Color, style: TextStyle, modi
 private fun Node.inlineAnnotatedString(): AnnotatedString {
     val inlineCodeBackground = MaterialTheme.colorScheme.surfaceVariant
     val linkColor = MaterialTheme.colorScheme.primary
-    return buildAnnotatedString { appendInlineNodes(firstChild, inlineCodeBackground, linkColor) }
+    return inlineString(this, inlineCodeBackground, linkColor, LocalLinkTap.current)
 }
+
+/** [node]'s inline run as one string, free of any composable for the JVM tests. */
+internal fun inlineString(node: Node, codeBackground: Color, linkColor: Color, onLinkTap: LinkTap): AnnotatedString =
+    buildAnnotatedString { appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap) }
 
 /**
  * Appends the inline nodes from [start] up to, but not including, [stopAt] — `null` meaning "to
@@ -438,6 +476,7 @@ private fun AnnotatedString.Builder.appendInlineNodes(
     start: Node?,
     codeBackground: Color,
     linkColor: Color,
+    onLinkTap: LinkTap,
     stopAt: Node? = null,
 ) {
     var node = start
@@ -451,19 +490,24 @@ private fun AnnotatedString.Builder.appendInlineNodes(
                     append(" ${node.literal} ")
                 }
             }
-            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlineNodes(node.firstChild, codeBackground, linkColor) }
-            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInlineNodes(node.firstChild, codeBackground, linkColor) }
+            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap) }
+            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap) }
             is Link -> {
                 // Only web links are live: `javascript:`, `intent:`, `file:` and the rest render as plain text.
-                if (!isWebLink(node.destination)) {
-                    appendInlineNodes(node.firstChild, codeBackground, linkColor)
+                if (webAddress(node.destination) == null) {
+                    appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap)
                 } else {
                     val linkStyle = TextLinkStyles(style = SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold))
-                    withLink(LinkAnnotation.Url(node.destination, linkStyle)) { appendInlineNodes(node.firstChild, codeBackground, linkColor) }
+                    val destination = node.destination
+                    val shown = inlineString(node, codeBackground, linkColor) { _, _ -> }.text
+                    val listener = LinkInteractionListener { onLinkTap.tap(shown, destination) }
+                    withLink(LinkAnnotation.Url(destination, linkStyle, listener)) {
+                        appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap)
+                    }
                 }
             }
             // Any other inline node (e.g. an image) — fall through to its children, if any.
-            else -> appendInlineNodes(node.firstChild, codeBackground, linkColor)
+            else -> appendInlineNodes(node.firstChild, codeBackground, linkColor, onLinkTap)
         }
         node = node.next
     }

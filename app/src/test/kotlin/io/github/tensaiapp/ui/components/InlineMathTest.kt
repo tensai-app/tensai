@@ -289,7 +289,7 @@ class InlineMathTest {
         val scope = displayMathScope(paragraph)
         assertNotNull(scope)
 
-        val drawn = paragraphAroundMaths(paragraph, scope!!, Color.Unspecified, Color.Unspecified)
+        val drawn = paragraphAroundMaths(paragraph, scope!!, Color.Unspecified, Color.Unspecified) { _, _ -> }
 
         assertEquals(
             "the hard break survives as a real newline, and nothing on either side is swallowed",
