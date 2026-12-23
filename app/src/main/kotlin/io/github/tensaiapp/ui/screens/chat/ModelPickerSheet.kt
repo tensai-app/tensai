@@ -61,6 +61,9 @@ import io.github.tensaiapp.ui.screens.models.monoFigures
 import io.github.tensaiapp.ui.screens.models.verdictColor
 import io.github.tensaiapp.ui.theme.TensaiMono
 import io.github.tensaiapp.ui.theme.tensaiTints
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 /**
  * The "Select model" sheet behind the input pill's model chip (TEN-163): the models on the phone,
@@ -83,7 +86,8 @@ fun ModelPickerSheet(
     onImport: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val models by RuntimeGraph.modelRepository.models.collectAsState(initial = null)
+    val models by remember { RuntimeGraph.modelRepository.models.map { modelsOnDisk(it) }.flowOn(Dispatchers.IO) }
+        .collectAsState(initial = null)
     val contextPrefs by remember { RuntimeGraph.contextRepository.prefs }.collectAsState(initial = null)
     val backendPreference by RuntimeGraph.backendRepository.preference.collectAsState(initial = null)
     val profile = remember { RuntimeGraph.deviceProfiler.profile() }

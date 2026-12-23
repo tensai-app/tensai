@@ -95,6 +95,7 @@ interface DownloadScheduler {
  * @param listParts every `*.part` file in the models directory, for [reconcile].
  * @param findInstalled id of the library model with this file name and size whose file is on disk, or null.
  * @param registry tells whether a drain loop is active in this process (see [DrainerRegistry]).
+ * @param restoredMarker the file a restore leaves behind, see [reconcile].
  * @param hostAllowed privacy gate: only huggingface.co. Injected so tests can allow MockWebServer.
  */
 class DownloadManager(
@@ -107,6 +108,7 @@ class DownloadManager(
     private val isMetered: () -> Boolean,
     private val allowMobileData: suspend () -> Boolean,
     private val findInstalled: suspend (fileName: String, sizeBytes: Long) -> String? = { _, _ -> null },
+    private val restoredMarker: File? = null,
     private val registry: DrainerRegistry = DrainerRegistry(),
     private val hostAllowed: (HttpUrl) -> Boolean = ::isHuggingFaceUrl,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -230,6 +232,8 @@ class DownloadManager(
     /**
      * Brings the queue back to a coherent state, called at app start (and cheap enough to call
      * again). Idempotent.
+     * - After a restore ([restoredMarker] exists), queued and running rows are paused: they were started on another
+     *   phone, maybe on mobile data, and wait for a tap here.
      * - Rows a dead process left in `downloading` go back to `queued`, unless a drainer is running
      *   here (then they are its own).
      * - `*.part` files that no row references are deleted. The files are listed before the rows are
@@ -238,6 +242,13 @@ class DownloadManager(
      * - If anything is runnable, a drainer is ensured.
      */
     suspend fun reconcile() = withContext(io) {
+        if (restoredMarker?.exists() == true) {
+            dao.getActive().forEach {
+                pause(it.id)
+                dao.syncBytes(it.id, partFor(it.id).length()) // the part file did not travel
+            }
+            restoredMarker.delete()
+        }
         val files = listParts()
         // A done row has handed its job to the model it produced; it only has to be gone from the list.
         dao.deleteDone()
@@ -292,6 +303,9 @@ class DownloadManager(
         /** Kept free on top of the file: room for the header parse, the filesystem and the user. */
         const val STORAGE_MARGIN = 200L * 1024 * 1024
         const val PART_SUFFIX = ".part"
+
+        /** In `noBackupFilesDir`, so that only a restore on this phone can put it there. */
+        const val RESTORED_MARKER = "restored"
         private val COMMIT_SHA = Regex("[0-9a-f]{40}")
     }
 }

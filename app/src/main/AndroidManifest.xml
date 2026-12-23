@@ -77,10 +77,12 @@
         </intent>
     </queries>
 
-    <!-- TEN-144: backup stays on (default), minus the encrypted Hugging Face token file. Its Keystore
-         key is not backed up, so a restored token would be unreadable; it must not travel at all. -->
+    <!-- Backup stays on. TensaiBackupAgent chooses the files (the chats go to the cloud only if the user said so) and
+         fullBackupOnly keeps Android on file backup, not key/value, despite the agent. The XML rules apply at restore. -->
     <application
         android:name=".TensaiApp"
+        android:backupAgent=".backup.TensaiBackupAgent"
+        android:fullBackupOnly="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:label="${appLabel}"

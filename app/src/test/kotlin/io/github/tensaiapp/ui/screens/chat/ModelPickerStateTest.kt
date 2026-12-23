@@ -1,6 +1,7 @@
 package io.github.tensaiapp.ui.screens.chat
 
 import io.github.tensaiapp.compat.Verdict
+import io.github.tensaiapp.data.models.ModelEntity
 import io.github.tensaiapp.engine.KvCacheType
 import io.github.tensaiapp.engine.LoadedModelInfo
 import io.github.tensaiapp.runtime.QueueState
@@ -29,6 +30,29 @@ class ModelPickerStateTest {
             ),
         )
         assertEquals(listOf("loaded", "alpha", "gamma", "beta", "zeta"), ordered.map { it.name })
+    }
+
+    @Test
+    fun aModelWhoseFileIsGoneIsNotOffered() {
+        val rows = listOf("kept", "gone").map {
+            ModelEntity(
+                id = it,
+                displayName = it,
+                fileName = "$it.gguf",
+                filePath = "/models/$it.gguf",
+                sizeBytes = 1,
+                architecture = "qwen2",
+                quantLabel = "Q4_K_M",
+                paramCount = 1,
+                contextLength = 4096,
+                embeddingLength = 1536,
+                blockCount = 28,
+                supportsThinking = false,
+                importedAt = 0L,
+            )
+        }
+
+        assertEquals(listOf("kept"), modelsOnDisk(rows) { it == "/models/kept.gguf" }.map { it.id })
     }
 
     @Test

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- API 31+. Only the Hugging Face token file (TEN-144) and the search API keys file (TEN-174) are excluded; everything else keeps the
-     default backup behaviour. The token is encrypted with a Keystore key that never leaves the
+<!-- API 31+. What is copied is chosen by TensaiBackupAgent, which does not read these rules: they only apply at
+     restore, where the platform refuses an excluded file. So the database and the instructions must not be
+     excluded here. The Hugging Face token and the search API keys are refused: their Keystore key never leaves the
      device, so a restored copy could not be opened anyway. -->
 <data-extraction-rules>
     <cloud-backup>

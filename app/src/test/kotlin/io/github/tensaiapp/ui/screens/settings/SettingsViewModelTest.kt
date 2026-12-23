@@ -7,6 +7,7 @@ import io.github.tensaiapp.compat.DeviceProfile
 import io.github.tensaiapp.data.AppLanguage
 import io.github.tensaiapp.data.BackendPreference
 import io.github.tensaiapp.data.BackendRepository
+import io.github.tensaiapp.data.BackupSettings
 import io.github.tensaiapp.data.ContextRepository
 import io.github.tensaiapp.data.ContextSetting
 import io.github.tensaiapp.data.LanguageRepository
@@ -74,6 +75,7 @@ class SettingsViewModelTest {
     private lateinit var contextStore: DataStore<Preferences>
     private lateinit var downloadStore: DataStore<Preferences>
     private lateinit var instructionsStore: DataStore<Preferences>
+    private lateinit var backupStore: DataStore<Preferences>
     private lateinit var tokenDataStore: DataStore<Preferences>
     private lateinit var tokenStore: TokenStore
 
@@ -98,6 +100,7 @@ class SettingsViewModelTest {
         contextStore = PreferenceDataStoreFactory.create(scope = storeScope) { File(dir, "context.preferences_pb") }
         downloadStore = PreferenceDataStoreFactory.create(scope = storeScope) { File(dir, "downloads.preferences_pb") }
         instructionsStore = PreferenceDataStoreFactory.create(scope = storeScope) { File(dir, "instructions.preferences_pb") }
+        backupStore = PreferenceDataStoreFactory.create(scope = storeScope) { File(dir, "backup.preferences_pb") }
         tokenDataStore = PreferenceDataStoreFactory.create(scope = storeScope) { File(dir, "token.preferences_pb") }
         tokenStore = TokenStore(tokenDataStore, FakeTokenCipher(), Dispatchers.IO)
         sessionDao = FakeSessionDao()
@@ -423,6 +426,7 @@ class SettingsViewModelTest {
         scope = viewModelScope,
         downloadPreferences = DownloadPreferences(downloadStore),
         instructionsSettings = InstructionsSettings(instructionsStore),
+        backupSettings = BackupSettings(backupStore),
         tokenStore = tokenStore,
         checkToken = checkToken,
         themeRepository = ThemeRepository(themeStore),

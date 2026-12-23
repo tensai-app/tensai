@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.CellTower
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Description
@@ -101,7 +103,9 @@ import io.github.tensaiapp.data.InstructionsSettings
 import io.github.tensaiapp.runtime.RuntimeGraph
 import io.github.tensaiapp.runtime.rememberResumeCount
 import io.github.tensaiapp.ui.components.KanjiGlyph
+import io.github.tensaiapp.ui.components.rememberReducedMotion
 import io.github.tensaiapp.ui.screens.bench.BenchSettingsSection
+import io.github.tensaiapp.ui.screens.chat.SwitchVisual
 import io.github.tensaiapp.ui.screens.models.formatFileSize
 import io.github.tensaiapp.ui.theme.TensaiMono
 import io.github.tensaiapp.ui.theme.TensaiShapes
@@ -162,6 +166,8 @@ fun SettingsScreen(
     val tokenMask by viewModel.tokenMask.collectAsState(initial = null)
     val allowMobileData by viewModel.allowMobileData.collectAsState(initial = false)
     val memoryCount by viewModel.memoryCount.collectAsState(initial = 0)
+    // Null until read, so an off switch does not flash on.
+    val backupChats by viewModel.backupChats.collectAsState(initial = null)
     val changelogDot by viewModel.changelogDot.collectAsState(initial = false)
     val updateConsent by updateManager.consent.collectAsState(initial = UpdateConsent.Unasked)
     // Null until the store's first emission: the sheet is seeded from it once, see GlobalInstructionsSheet.
@@ -397,6 +403,7 @@ fun SettingsScreen(
                 onManageModels = onNavigateToModels,
                 onClearClick = { confirmingClear = true },
             )
+            backupChats?.let { BackupChatsCard(checked = it, onCheckedChange = viewModel::setBackupChats) }
 
             SectionLabel(stringResource(R.string.settings_group_about))
             SectionCard {
@@ -1063,6 +1070,27 @@ internal fun SettingsRow(
         }
         if (content != null) Box(modifier = Modifier.padding(start = 36.dp, top = 10.dp)) { content() }
     }
+}
+
+/** "Back up chats with Android" and, under the card, what it sends and where. */
+@Composable
+private fun BackupChatsCard(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val reducedMotion = rememberReducedMotion()
+    Spacer(Modifier.height(8.dp))
+    SectionCard {
+        SettingsRow(
+            icon = Icons.Rounded.CloudUpload,
+            title = stringResource(R.string.settings_backup_chats),
+            modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+            trailing = { SwitchVisual(checked, reducedMotion) },
+        )
+    }
+    Text(
+        text = stringResource(R.string.settings_backup_chats_note),
+        fontSize = 12.5.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+    )
 }
 
 @Composable

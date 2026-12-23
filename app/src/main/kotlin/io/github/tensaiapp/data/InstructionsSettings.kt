@@ -16,8 +16,8 @@ private val Context.instructionsDataStore by preferencesDataStore(name = "tensai
  * after the base prompt and before a conversation's own instructions (see
  * [io.github.tensaiapp.agent.SystemPrompt]). Empty by default.
  *
- * Backed up with the rest of the app's data, like the memory facts: it is the user's own text, nothing
- * secret and nothing tied to this device (only the token files are excluded, see `backup_rules.xml`).
+ * The user's own text, like the memory facts: it goes to a new phone, and to a cloud backup only if the user said so,
+ * see [io.github.tensaiapp.backup.BackupFiles].
  *
  * Capped at [MAX_CHARS], about [MAX_TOKENS] tokens: it is in every prompt, tool prefix included, and a
  * phone context of a few thousand tokens already gives most of itself to the tool block.

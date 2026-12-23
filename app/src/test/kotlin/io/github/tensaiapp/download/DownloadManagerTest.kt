@@ -67,6 +67,7 @@ class DownloadManagerTest {
         isMetered = { metered },
         allowMobileData = { allowMobile },
         findInstalled = { _, _ -> installed },
+        restoredMarker = File(dir, DownloadManager.RESTORED_MARKER),
         registry = registry,
         hostAllowed = hostAllowed,
         clock = { now++ },
@@ -386,6 +387,30 @@ class DownloadManagerTest {
         assertFalse("no row references it", File(dir, "ghost.part").exists())
         assertTrue("only .part files are ever touched", File(dir, "model.gguf").exists())
         assertEquals(before + 1, scheduler.ensured)
+    }
+
+    @Test
+    fun afterARestoreNothingRestartsUntilTheUserSaysSo() = runBlocking {
+        val m = manager()
+        enqueue(m, "a.gguf", confirm = true)
+        enqueue(m, "b.gguf")
+        dao.transition("id1", listOf("queued"), "downloading", null, null)
+        dao.syncBytes("id1", 500)
+        val marker = File(dir, DownloadManager.RESTORED_MARKER).apply { createNewFile() }
+        val before = scheduler.ensured
+
+        m.reconcile()
+
+        assertEquals("paused", status("id1"))
+        assertEquals("paused", status("id2"))
+        assertEquals("its part file did not travel", 0L, dao.row("id1")?.bytesDone)
+        assertEquals(before, scheduler.ensured)
+        assertTrue(scheduler.rests.isEmpty())
+        assertFalse("only once", marker.exists())
+
+        m.resume("id1")
+        m.reconcile()
+        assertEquals("queued", status("id1"))
     }
 
     @Test

@@ -56,6 +56,7 @@ import io.github.tensaiapp.agent.ToolPolicy
 import io.github.tensaiapp.compat.DeviceProfiler
 import io.github.tensaiapp.data.BackendPreference
 import io.github.tensaiapp.data.BackendRepository
+import io.github.tensaiapp.data.BackupSettings
 import io.github.tensaiapp.data.ChangelogRepository
 import io.github.tensaiapp.data.ContextRepository
 import io.github.tensaiapp.data.LanguageRepository
@@ -401,6 +402,7 @@ object RuntimeGraph {
                     .firstOrNull { it.fileName == name && it.sizeBytes == size && File(it.filePath).exists() }?.id
             },
             registry = drainerRegistry,
+            restoredMarker = File(appContext.noBackupFilesDir, DownloadManager.RESTORED_MARKER),
         )
     }
 
@@ -435,6 +437,9 @@ object RuntimeGraph {
 
     /** What the `memory` tool remembers (TEN-176), also read by Settings > Memory. */
     val memoryDao: MemoryDao by lazy { database.memoryDao() }
+
+    /** "Back up chats with Android". */
+    val backupSettings: BackupSettings by lazy { BackupSettings(appContext) }
 
     /** "Use memory in chats" (TEN-189). */
     val memorySettings: MemorySettings by lazy { MemorySettings(appContext) }

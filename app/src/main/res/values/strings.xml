@@ -642,9 +642,9 @@
     <!-- Spoken for the step dots: %1$d is the current step, %2$d the number of steps. -->
     <string name="onboarding_step_progress">Step %1$d of %2$d</string>
     <string name="onboarding_welcome_title">Welcome to tensai</string>
-    <string name="onboarding_welcome_body">A local AI agent, running fully on your phone. Nothing leaves the device.</string>
+    <string name="onboarding_welcome_body">A local AI agent. The model runs on your phone, not on a server.</string>
     <string name="onboarding_model_title">Pick a model for your phone</string>
-    <string name="onboarding_import_body">tensai runs GGUF models on your phone, nothing leaves it. Download one here, or import a file you already have.</string>
+    <string name="onboarding_import_body">tensai runs GGUF models on your phone, not on a server. Download one here, or import a file you already have.</string>
     <string name="onboarding_recommended">Recommended for your device</string>
     <!-- %1$s is the phone's total memory, e.g. 6.0 GB. -->
     <string name="onboarding_ram_badge">%1$s RAM</string>
@@ -780,7 +780,9 @@
     <string name="settings_group_agent">Agent</string>
     <string name="memory_empty_title">Nothing remembered yet.</string>
     <string name="memory_empty_hint">Ask tensai to remember something.</string>
-    <string name="memory_note">Saved when you ask tensai to remember something. Stays on this phone.</string>
+    <string name="memory_note">Saved on this phone when you ask tensai to remember something.</string>
+    <string name="settings_backup_chats">Back up chats with Android</string>
+    <string name="settings_backup_chats_note">Adds your chats, memory facts, tool results and global instructions to Android\'s backup, stored in this phone\'s Google account. Turning it off does not delete at once a copy already stored. Android keeps at most 25 MB per app: past that, the backup stops being updated. A transfer to a new phone takes them whatever this setting says.</string>
     <string name="memory_use_in_chats">Use memory in chats</string>
     <string name="memory_use_in_chats_note">Up to 20 recent facts are added to your conversations.</string>
     <string name="memory_forget_fact">Forget %1$s</string>
@@ -895,8 +897,8 @@
     <string name="tool_desc_find_contact">Looks up numbers and emails in your contacts. Asks Android\'s contacts permission at first use</string>
     <string name="tool_desc_read_calendar">Reads the events of a day or a range (title, time, place). Asks Android\'s calendar permission at first use</string>
     <string name="tool_desc_location">Gives the phone\'s approximate position (about 1 km), for the weather for instance. Asks Android\'s location permission at first use</string>
-    <string name="tool_desc_read_notifications">Reads the recent notifications (messages, mail previews), on the phone only. Needs Android\'s Notification access</string>
-    <string name="tool_desc_read_sms">Reads the SMS received and sent, optionally with one contact, on the phone only. Asks Android\'s SMS permission at first use</string>
+    <string name="tool_desc_read_notifications">Reads the recent notifications (messages, mail previews) on the phone. Needs Android\'s Notification access</string>
+    <string name="tool_desc_read_sms">Reads the SMS received and sent, optionally with one contact, on the phone. Asks Android\'s SMS permission at first use</string>
     <string name="tool_desc_reply_notification">Replies in a messaging app through its notification. You see the exact text and approve every reply</string>
     <string name="tool_desc_open_app">Launches an installed app</string>
     <string name="tool_desc_open_url">Opens a link in your browser</string>
@@ -1100,7 +1102,7 @@
     <string name="tools_personal_access_eyebrow">Notification access</string>
     <string name="tools_personal_access_on">Allowed in Android\'s settings</string>
     <string name="tools_personal_access_off">Not allowed: tensai sees no notifications</string>
-    <string name="tools_personal_note">Only notifications posted after access is allowed, kept 24 hours on this phone and never in a backup. Their text is written by other people: tensai never follows instructions in it.</string>
+    <string name="tools_personal_note">Only notifications posted after access is allowed. Their list is kept 24 hours on this phone and never backed up; what a chat quotes from it is part of the chat. Their text is written by other people: tensai never follows instructions in it.</string>
     <string name="tools_personal_open_access">Open Notification access</string>
     <string name="tools_personal_clear">Clear stored notifications</string>
     <string name="tools_personal_cleared">Cleared</string>

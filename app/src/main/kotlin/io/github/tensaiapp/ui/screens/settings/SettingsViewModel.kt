@@ -4,6 +4,7 @@ import io.github.tensaiapp.compat.DeviceProfile
 import io.github.tensaiapp.data.AppLanguage
 import io.github.tensaiapp.data.BackendPreference
 import io.github.tensaiapp.data.BackendRepository
+import io.github.tensaiapp.data.BackupSettings
 import io.github.tensaiapp.data.ChangelogRepository
 import io.github.tensaiapp.data.ContextRepository
 import io.github.tensaiapp.data.AutoMemoryShare
@@ -75,6 +76,7 @@ class SettingsViewModel(
     private val sessionRepository: SessionRepository = RuntimeGraph.sessionRepository,
     private val downloadPreferences: DownloadPreferences = RuntimeGraph.downloadPreferences,
     private val instructionsSettings: InstructionsSettings = RuntimeGraph.instructionsSettings,
+    private val backupSettings: BackupSettings = RuntimeGraph.backupSettings,
     private val tokenStore: TokenStore = RuntimeGraph.tokenStore,
     private val checkToken: suspend (String) -> HfTokenCheck = { RuntimeGraph.hfClient.checkToken(it) },
     models: Flow<List<ModelEntity>> = RuntimeGraph.modelRepository.models,
@@ -182,6 +184,13 @@ class SettingsViewModel(
 
     fun setAllowMobileData(allowed: Boolean) {
         scope.launch { downloadPreferences.setAllowMobileData(allowed) }
+    }
+
+    /** "Back up chats with Android", see [BackupSettings]. */
+    val backupChats: Flow<Boolean> = backupSettings.includeChats
+
+    fun setBackupChats(enabled: Boolean) {
+        scope.launch { backupSettings.setIncludeChats(enabled) }
     }
 
     /** "Your instructions", added to every chat's system message, see [InstructionsSettings]. */

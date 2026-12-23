@@ -557,9 +557,9 @@
     <string name="onboarding_continue">Continuer</string>
     <string name="onboarding_step_progress">Étape %1$d sur %2$d</string>
     <string name="onboarding_welcome_title">Bienvenue sur tensai</string>
-    <string name="onboarding_welcome_body">Un agent IA local, qui tourne entièrement sur le téléphone. Rien ne quitte l\'appareil.</string>
+    <string name="onboarding_welcome_body">Un agent IA local. Le modèle tourne sur le téléphone, pas sur un serveur.</string>
     <string name="onboarding_model_title">Choisir un modèle pour le téléphone</string>
-    <string name="onboarding_import_body">tensai exécute les modèles GGUF sur le téléphone, rien n\'en sort. En télécharger un ici, ou importer un fichier déjà là.</string>
+    <string name="onboarding_import_body">tensai exécute les modèles GGUF sur le téléphone, pas sur un serveur. En télécharger un ici, ou importer un fichier déjà là.</string>
     <string name="onboarding_recommended">Recommandé pour cet appareil</string>
     <string name="onboarding_ram_badge">%1$s de RAM</string>
     <string name="onboarding_smallest">Option la plus légère</string>
@@ -688,7 +688,9 @@
     <string name="settings_group_agent">Agent</string>
     <string name="memory_empty_title">Rien de retenu pour le moment.</string>
     <string name="memory_empty_hint">Demander à tensai de retenir quelque chose.</string>
-    <string name="memory_note">Enregistré quand tensai est invité à retenir quelque chose. Reste sur ce téléphone.</string>
+    <string name="memory_note">Enregistré sur ce téléphone quand tensai est invité à retenir quelque chose.</string>
+    <string name="settings_backup_chats">Sauvegarder les conversations avec Android</string>
+    <string name="settings_backup_chats_note">Ajoute vos conversations, faits mémorisés, résultats d\'outils et instructions générales à la sauvegarde Android, stockée dans le compte Google de ce téléphone. La désactivation ne supprime pas immédiatement une copie déjà enregistrée. Android garde au plus 25 Mo par application : au-delà, la sauvegarde n\'est plus mise à jour. Un transfert vers un nouveau téléphone les emporte quel que soit ce réglage.</string>
     <string name="memory_use_in_chats">Utiliser la mémoire dans les conversations</string>
     <string name="memory_use_in_chats_note">Jusqu\'à 20 faits récents sont ajoutés aux conversations.</string>
     <string name="memory_forget_fact">Oublier %1$s</string>
@@ -805,8 +807,8 @@
     <string name="tool_desc_find_contact">Cherche numéros et e-mails dans les contacts. Demande la permission Contacts d\'Android au premier usage</string>
     <string name="tool_desc_read_calendar">Lit les événements d\'un jour ou d\'une période (titre, heure, lieu). Demande la permission Agenda d\'Android au premier usage</string>
     <string name="tool_desc_location">Donne la position approximative du téléphone (environ 1 km), pour la météo par exemple. Demande la permission Position d\'Android au premier usage</string>
-    <string name="tool_desc_read_notifications">Lit les notifications récentes (messages, aperçus d\'e-mails), sur le téléphone uniquement. Demande l\'accès aux notifications d\'Android</string>
-    <string name="tool_desc_read_sms">Lit les SMS reçus et envoyés, éventuellement avec un seul contact, sur le téléphone uniquement. Demande la permission SMS d\'Android au premier usage</string>
+    <string name="tool_desc_read_notifications">Lit les notifications récentes (messages, aperçus d\'e-mails) sur le téléphone. Demande l\'accès aux notifications d\'Android</string>
+    <string name="tool_desc_read_sms">Lit les SMS reçus et envoyés, éventuellement avec un seul contact, sur le téléphone. Demande la permission SMS d\'Android au premier usage</string>
     <string name="tool_desc_reply_notification">Répond dans une messagerie via sa notification. Vous voyez le texte exact et validez chaque réponse</string>
     <string name="tool_desc_open_app">Lance une app installée</string>
     <string name="tool_desc_open_url">Ouvre un lien dans le navigateur</string>
@@ -1015,7 +1017,7 @@
     <string name="tools_personal_access_eyebrow">Accès aux notifications</string>
     <string name="tools_personal_access_on">Autorisé dans les réglages d\'Android</string>
     <string name="tools_personal_access_off">Non autorisé : tensai ne voit aucune notification</string>
-    <string name="tools_personal_note">Seules les notifications reçues après l\'autorisation, gardées 24 heures sur ce téléphone et jamais dans une sauvegarde. Leur texte est écrit par d\'autres : tensai n\'y suit jamais d\'instruction.</string>
+    <string name="tools_personal_note">Seules les notifications reçues après l\'autorisation. Leur liste est gardée 24 heures sur ce téléphone et jamais sauvegardée ; ce qu\'une conversation en cite fait partie de la conversation. Leur texte est écrit par d\'autres : tensai n\'y suit jamais d\'instruction.</string>
     <string name="tools_personal_open_access">Ouvrir l\'accès aux notifications</string>
     <string name="tools_personal_clear">Effacer les notifications gardées</string>
     <string name="tools_personal_cleared">Effacées</string>

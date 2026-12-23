@@ -1,7 +1,9 @@
 package io.github.tensaiapp.ui.screens.chat
 
 import io.github.tensaiapp.compat.Verdict
+import io.github.tensaiapp.data.models.ModelEntity
 import io.github.tensaiapp.runtime.QueueState
+import java.io.File
 
 /** Why the picker's rows are locked, which note shows above them. */
 enum class PickerBusy { Reply, Loading }
@@ -39,6 +41,10 @@ data class PickerRow(
     /** Unsupported architecture or draft head: it has no "Load anyway", a tap only explains why (TEN-167). */
     val blocked: Boolean get() = verdict?.isBlocked == true && !loaded
 }
+
+/** The models the picker can offer: a row whose file is gone (a restored database has none) cannot be loaded. */
+fun modelsOnDisk(models: List<ModelEntity>, fileExists: (String) -> Boolean = { File(it).exists() }): List<ModelEntity> =
+    models.filter { fileExists(it.filePath) }
 
 /** Loaded model first, then runs well, tight fit, won't fit, then by name (stable). */
 fun orderPickerRows(rows: List<PickerRow>): List<PickerRow> =
