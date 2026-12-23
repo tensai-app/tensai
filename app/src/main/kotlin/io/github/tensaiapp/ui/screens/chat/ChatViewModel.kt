@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -263,9 +265,6 @@ internal fun MessageEntity.toUi(): ChatMessageUi? {
 
 /** Surfaced by [ChatViewModel.send]/[ChatViewModel.regenerate] when they can't proceed. */
 sealed class ChatError {
-    /** No model is loaded — the UI's CTA routes to Models. */
-    data object NoModelLoaded : ChatError()
-
     /**
      * The conversation has outgrown the model's context window, on either of the two ways that
      * shows up:
@@ -295,8 +294,11 @@ sealed class ChatError {
      * of a conversation, and then replayed it into every later prompt as if the assistant had said
      * it. The failure is worth reporting; the engine's wording of it is not, and the history is not
      * the place to keep it.
+     *
+     * @param lastMessageId the conversation's last message once the failed attempt's rows were settled. The banner
+     *   and its retry hold only while it still is: a retry removes the last turn, which must not be a later reply.
      */
-    data object GenerationFailed : ChatError()
+    data class GenerationFailed(val lastMessageId: String) : ChatError()
 }
 
 /**
@@ -411,6 +413,11 @@ class ChatViewModel(
      * and a draft that held its settings itself would come back empty.
      */
     private val draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
+    /**
+     * Where [error] is held. [ChatScreen] saves it, for the reason it saves [draft]: the model load that follows a
+     * "Try again" with no model rebuilds this instance, and the banner is the only way to retry that turn.
+     */
+    private val _error: MutableStateFlow<ChatError?> = MutableStateFlow(null),
     /** A line about a reply for logcat, under [ChatLogTag]: replaced by the JVM tests, which have no logcat. */
     private val log: (String) -> Unit = { Log.i(ChatLogTag, it) },
 ) {
@@ -683,8 +690,15 @@ class ChatViewModel(
      * it outlived a reload of the model at a larger context, still telling the user to do the
      * thing they had just done.
      */
-    private val _error = MutableStateFlow<ChatError?>(null)
     val error: StateFlow<ChatError?> = _error.asStateFlow()
+
+    private val _modelPickerRequests = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * One element per send, resend or regenerate refused for want of a model: [ChatScreen] opens the picker.
+     * Apart from [error], so that asking for a model never takes down a banner.
+     */
+    val modelPickerRequests: Flow<Unit> = _modelPickerRequests.receiveAsFlow()
 
     /**
      * The in-flight append-and-generate (or regenerate-and-generate) coroutine, if any. Not used
@@ -734,6 +748,31 @@ class ChatViewModel(
     }
 
     /**
+     * Takes down a [ChatError.GenerationFailed] the history has moved past: run from the screen's composition, like
+     * [watchConversation]. A banner saved by a screen lower in the stack comes back after the same chat, opened
+     * again above it, has answered.
+     */
+    suspend fun watchFailure() {
+        _conversationId
+            .flatMapLatest { id ->
+                if (id == null) emptyFlow() else combine(_error, chatRepository.observeMessages(id)) { error, _ -> error }
+            }
+            .collect { error ->
+                // Read again: the emission may predate the failed attempt's last writes.
+                if (error is ChatError.GenerationFailed && !stillLast(error)) _error.compareAndSet(error, null)
+            }
+    }
+
+    private suspend fun lastMessageId(): String? =
+        _conversationId.value?.let { chatRepository.observeMessages(it).first().lastOrNull()?.id }
+
+    private suspend fun stillLast(failure: ChatError.GenerationFailed) = lastMessageId() == failure.lastMessageId
+
+    private suspend fun generationFailed() = withContext(NonCancellable) {
+        ChatError.GenerationFailed(lastMessageId().orEmpty())
+    }
+
+    /**
      * To be called when the screen showing this conversation goes away (a different conversation,
      * a new chat, Models): the user is no longer about to type here, so the warm-up that was
      * preparing for it stops and gives the CPU back. What it had already decoded stays in the
@@ -753,8 +792,8 @@ class ChatViewModel(
     }
 
     /**
-     * Appends [text] as a user message and streams a reply. A no-op (besides surfacing
-     * [ChatError.NoModelLoaded]) if no model is loaded; also a no-op if [text] is blank or a
+     * Appends [text] as a user message and streams a reply. A no-op (besides an element of
+     * [modelPickerRequests]) if no model is loaded; also a no-op if [text] is blank or a
      * generation is already running — `ChatScreen` disables send in both cases, this is just belt
      * and suspenders against a stray call.
      *
@@ -792,7 +831,7 @@ class ChatViewModel(
         val state = inferenceQueue.state.value
         val waitsFor = if (waits) state.residentModel else null
         if (if (waits) waitsFor == null else state !is QueueState.ModelReady) {
-            _error.value = ChatError.NoModelLoaded
+            requestModelPicker(state)
             return
         }
         _error.value = null
@@ -928,7 +967,7 @@ class ChatViewModel(
      * [ChatRepository] rather than remembered in this instance, so it's correct even if this
      * `ChatViewModel` was just recreated, e.g. after navigating away and back) and generates a new
      * one for the same history. A no-op if a generation is already running or no model is loaded
-     * (same [ChatError.NoModelLoaded] surfacing as [send]).
+     * (same [modelPickerRequests] element as [send]).
      *
      * Clears [error] on the way in for the same reason [send] does, and this is the entry point
      * the failure banner's own Retry button goes through: it is what makes a retry that works
@@ -936,19 +975,32 @@ class ChatViewModel(
      *
      * Refused while a turn runs anywhere: a reply redone has no message to wait with.
      */
-    fun regenerate() {
+    fun regenerate() = redoLastTurn(failure = null)
+
+    /**
+     * The failure banner's "Try again": [regenerate], unless the history has moved past the failure (see
+     * [ChatError.GenerationFailed]), in which case the banner goes and nothing is removed.
+     */
+    fun retry() {
+        (_error.value as? ChatError.GenerationFailed)?.let { redoLastTurn(failure = it) }
+    }
+
+    private fun redoLastTurn(failure: ChatError.GenerationFailed?) {
         if (generationJob?.isActive == true || chatTurns.running.value.isNotEmpty()) return
         // A draft has no reply to redo. Not reachable from the UI (no bubble, and a failure banner
         // only follows a send, which created the row), checked so it stays a no-op regardless.
         val conversationId = _conversationId.value ?: return
-        if (inferenceQueue.state.value !is QueueState.ModelReady) {
-            _error.value = ChatError.NoModelLoaded
+        val state = inferenceQueue.state.value
+        if (state !is QueueState.ModelReady) {
+            requestModelPicker(state)
             return
         }
         _error.value = null
         warmUpJob?.cancel()
         generationJob = scope.launch {
             asTurn(conversationId) { turn ->
+                // Here rather than on [watchFailure]'s word: a tap may land before it has read the history.
+                if (failure != null && !stillLast(failure)) return@asTurn
                 // The new reply may end on the token count the saved state has: that save must not pass as unchanged.
                 // Marked again once it is over: a save in between (nothing stops one before the generation
                 // starts) dumps the old cache and clears the first mark.
@@ -964,6 +1016,11 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    /** Not for a resident model that is busy outside the chats (a device bench generating): there is nothing to pick. */
+    private fun requestModelPicker(state: QueueState) {
+        if (state.residentModel == null) _modelPickerRequests.trySend(Unit)
     }
 
     fun clearError() {
@@ -1792,7 +1849,7 @@ class ChatViewModel(
             ) {
                 _error.value = ChatError.ContextWindowFull
             } else if (failed && !kept) {
-                _error.value = ChatError.GenerationFailed
+                _error.value = generationFailed()
             }
         }
         return finished
@@ -2009,7 +2066,7 @@ class ChatViewModel(
             ) {
                 _error.value = ChatError.ContextWindowFull
             } else if (failed && !keptCutReply) {
-                _error.value = ChatError.GenerationFailed
+                _error.value = generationFailed()
             }
         }
     }

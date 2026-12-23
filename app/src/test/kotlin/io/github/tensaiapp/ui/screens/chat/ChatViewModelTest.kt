@@ -87,6 +87,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -210,6 +211,7 @@ class ChatViewModelTest {
     private fun CoroutineScope.newViewModel(
         conversationId: String?,
         draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
+        savedError: MutableStateFlow<ChatError?> = MutableStateFlow(null),
     ): ChatViewModel {
         if (answerJob.children.none()) {
             launch(answerJob) { chatTurns.answerUnattended(confirmationGate, askUserGate) { logLines += it } }
@@ -221,12 +223,13 @@ class ChatViewModelTest {
                 ) { logLines += it }
             }
         }
-        return buildViewModel(conversationId, draft)
+        return buildViewModel(conversationId, draft, savedError)
     }
 
     private fun CoroutineScope.buildViewModel(
         conversationId: String?,
         draft: MutableStateFlow<ConversationSettings> = MutableStateFlow(ConversationSettings()),
+        savedError: MutableStateFlow<ChatError?> = MutableStateFlow(null),
     ) = ChatViewModel(
         conversationId = conversationId,
         chatRepository = chatRepository,
@@ -244,8 +247,11 @@ class ChatViewModelTest {
         globalInstructions = globalInstructions,
         systemPrompts = systemPrompts,
         draft = draft,
+        _error = savedError,
         log = { logLines += it },
     )
+
+    private suspend fun ChatViewModel.pickerRequested() = withTimeoutOrNull(200) { modelPickerRequests.first() } != null
 
     private suspend fun loadFakeModel(supportsThinking: Boolean = false, supportsTools: Boolean = false) {
         importModel(supportsThinking = supportsThinking, supportsTools = supportsTools)
@@ -923,7 +929,7 @@ class ChatViewModelTest {
         viewModel.send("hi")
         awaitGeneration()
 
-        assertEquals(ChatError.GenerationFailed, viewModel.error.value)
+        assertTrue(viewModel.error.value is ChatError.GenerationFailed)
         val messages = chatRepository.observeMessages(conversation).first()
         assertEquals("the empty assistant turn is dropped, not filled in", 1, messages.size)
         assertEquals("user", messages.single().role)
@@ -942,7 +948,7 @@ class ChatViewModelTest {
         viewModel.send("hi")
         awaitGeneration()
 
-        assertEquals(ChatError.GenerationFailed, viewModel.error.value)
+        assertTrue(viewModel.error.value is ChatError.GenerationFailed)
         assertEquals(1, chatRepository.observeMessages(conversation).first().size)
     }
     /**
@@ -966,7 +972,7 @@ class ChatViewModelTest {
         viewModel.send("hi")
         awaitGeneration()
 
-        assertEquals(ChatError.GenerationFailed, viewModel.error.value)
+        assertTrue(viewModel.error.value is ChatError.GenerationFailed)
         assertEquals(1, chatRepository.observeMessages(conversation).first().size)
     }
 
@@ -1218,7 +1224,7 @@ class ChatViewModelTest {
 
         viewModel.send("hi")
         awaitGeneration()
-        assertEquals(ChatError.GenerationFailed, viewModel.error.value)
+        assertTrue(viewModel.error.value is ChatError.GenerationFailed)
 
         engine.scriptedEvents = null
         // Sent once, and that is an assertion now rather than a convenience. The loop this replaces
@@ -1635,8 +1641,163 @@ class ChatViewModelTest {
         viewModel.send("hello")
         awaitGeneration()
 
-        assertEquals(ChatError.NoModelLoaded, viewModel.error.value)
+        assertTrue(viewModel.pickerRequested())
         assertEquals(0, chatDao.conversationCount())
+    }
+
+    /** As after an app restart: a stored reply, no model. Each tap asks for the picker, and the reply stays. */
+    @Test
+    fun regenerateWithNoModelAsksForThePickerEachTimeAndKeepsTheReply() = runBlocking {
+        val conversation = chatRepository.createConversation(modelId = null)
+        chatRepository.appendUserMessage(conversation, "hi")
+        chatRepository.startAssistantMessage(conversation)
+        val stored = chatDao.observeMessages(conversation).first()
+        val viewModel = newViewModel(conversation)
+
+        viewModel.regenerate()
+        assertTrue(viewModel.pickerRequested())
+        viewModel.regenerate()
+        assertTrue(viewModel.pickerRequested())
+        awaitGeneration()
+
+        assertNull(viewModel.error.value)
+        assertEquals(stored, chatDao.observeMessages(conversation).first())
+    }
+
+    /** A "not sent" row tapped with no model while the failure banner of a later turn is up. */
+    @Test
+    fun resendWithNoModelAsksForThePickerAndKeepsTheBannerAndTheRows() = runBlocking {
+        loadFakeModel()
+        engine.scriptedEvents = listOf(DecodeEvent.Error(RuntimeException("model gone")))
+        val conversation = chatRepository.createConversation(modelId = null)
+        chatRepository.appendUserMessage(conversation, "older", SendState.NotSent)
+        val viewModel = newViewModel(conversation)
+        viewModel.send("hi")
+        awaitGeneration()
+        inferenceQueue.unloadModel()
+        val stored = chatDao.observeMessages(conversation).first()
+        val notSent = viewModel.messages.first().first()
+
+        viewModel.resend(notSent)
+        assertTrue(viewModel.pickerRequested())
+        viewModel.resend(notSent)
+        assertTrue(viewModel.pickerRequested())
+        awaitGeneration()
+
+        assertTrue(viewModel.error.value is ChatError.GenerationFailed)
+        assertEquals(stored, chatDao.observeMessages(conversation).first())
+    }
+
+    /**
+     * The failure banner's "Try again" once the model is gone. The banner stays, through the instance built after the
+     * model load too, and retries from there.
+     */
+    @Test
+    fun tryAgainWithNoModelKeepsTheBannerUntilARetryStarts() = runBlocking {
+        loadFakeModel()
+        engine.scriptedEvents = listOf(DecodeEvent.Error(RuntimeException("model gone")))
+        val conversation = chatRepository.createConversation(modelId = null)
+        val savedError = MutableStateFlow<ChatError?>(null)
+        val viewModel = newViewModel(conversation, savedError = savedError)
+        viewModel.send("hi")
+        awaitGeneration()
+        inferenceQueue.unloadModel()
+        val stored = chatDao.observeMessages(conversation).first()
+
+        viewModel.regenerate()
+        assertTrue(viewModel.pickerRequested())
+        viewModel.regenerate()
+        assertTrue(viewModel.pickerRequested())
+        awaitGeneration()
+
+        val failure = viewModel.error.value
+        assertTrue(failure is ChatError.GenerationFailed)
+        assertEquals(stored, chatDao.observeMessages(conversation).first())
+
+        loadImportedModel(MODEL_ID)
+        engine.scriptedEvents = null
+        val saved = with(ChatErrorSaver) { SaverScope { true }.save(savedError) }
+        val rebuilt = newViewModel(conversation, savedError = ChatErrorSaver.restore(saved!!)!!)
+        assertEquals(failure, rebuilt.error.value)
+        val watch = launch { rebuilt.watchFailure() }
+        repeat(20) { yield() }
+        assertEquals("the history has not moved", failure, rebuilt.error.value)
+
+        rebuilt.retry()
+        awaitGeneration()
+        watch.cancel()
+
+        assertNull(rebuilt.error.value)
+        assertEquals(listOf("user", "assistant"), chatDao.observeMessages(conversation).first().map { it.role })
+    }
+
+    /** The failure's id goes through the saver; a full context is not brought back, the model may be larger since. */
+    @Test
+    fun onlyAFailedGenerationIsSavedAcrossAScreenRebuild() {
+        val failed = MutableStateFlow<ChatError?>(ChatError.GenerationFailed("m1"))
+        val saved = with(ChatErrorSaver) { SaverScope { true }.save(failed) }
+        assertEquals(failed.value, ChatErrorSaver.restore(saved!!)!!.value)
+        assertNull(with(ChatErrorSaver) { SaverScope { true }.save(MutableStateFlow(ChatError.ContextWindowFull)) })
+    }
+
+    /** The same chat opened again above this one has answered: the banner saved below goes. */
+    @Test
+    fun aBannerTheHistoryMovedPastIsDropped() = runBlocking {
+        val (conversation, savedError) = aFailureAnsweredSince()
+        val stale = newViewModel(conversation, savedError = savedError)
+
+        val watch = launch { stale.watchFailure() }
+        withTimeout(5_000) { stale.error.first { it == null } }
+        watch.cancel()
+    }
+
+    /** Tapped before [ChatViewModel.watchFailure] has read anything: the later reply stays. */
+    @Test
+    fun aTapOnAStaleBannerDeletesNothing() = runBlocking {
+        val (conversation, savedError) = aFailureAnsweredSince()
+        val stale = newViewModel(conversation, savedError = savedError)
+        val stored = chatDao.observeMessages(conversation).first()
+        val requests = engine.requests.size
+
+        stale.retry()
+        awaitGeneration()
+
+        assertNull(stale.error.value)
+        assertEquals(stored, chatDao.observeMessages(conversation).first())
+        assertEquals(requests, engine.requests.size)
+    }
+
+    /** A conversation whose failure is saved as a screen would, then answered from another instance. */
+    private suspend fun CoroutineScope.aFailureAnsweredSince(): Pair<String, MutableStateFlow<ChatError?>> {
+        loadFakeModel()
+        engine.scriptedEvents = listOf(DecodeEvent.Error(RuntimeException("model gone")))
+        val conversation = chatRepository.createConversation(modelId = null)
+        val below = newViewModel(conversation)
+        below.send("hi")
+        awaitGeneration()
+        val saved = with(ChatErrorSaver) { SaverScope { true }.save(MutableStateFlow(below.error.value)) }
+        engine.scriptedEvents = null
+        newViewModel(conversation).regenerate()
+        awaitGeneration()
+        assertEquals(listOf("user", "assistant"), chatDao.observeMessages(conversation).first().map { it.role })
+        return conversation to ChatErrorSaver.restore(saved!!)!!
+    }
+
+    /** A resident model busy outside the chats (a device bench): nothing to pick, so the picker stays shut. */
+    @Test
+    fun aBusyResidentModelDoesNotAskForThePicker() = runBlocking {
+        loadFakeModel()
+        val conversation = chatRepository.createConversation(modelId = null)
+        chatRepository.appendUserMessage(conversation, "hi")
+        engine.hangBeforeTerminal = true
+        val bench = launch { inferenceQueue.generate(DecodeRequest(messages = emptyList())).collect {} }
+        withTimeout(5_000) { inferenceQueue.state.first { it is QueueState.Generating } }
+        val viewModel = newViewModel(conversation)
+
+        viewModel.regenerate()
+
+        assertFalse(viewModel.pickerRequested())
+        bench.cancel()
     }
 
     /** TEN-106: the first send creates exactly one row, bound to the loaded model, and the turn lands in it as before. */

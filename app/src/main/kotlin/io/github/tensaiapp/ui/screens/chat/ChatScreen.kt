@@ -128,13 +128,18 @@ fun ChatScreen(
     // A draft's settings, saved for the same reason: the instruction or Tools switch set before the first
     // message must outlive the view model being rebuilt when this screen leaves composition and comes back.
     val draftSettings = rememberSaveable(saver = DraftSettingsSaver) { MutableStateFlow(ConversationSettings()) }
-    val viewModel = remember(conversationId) { ChatViewModel(conversationId ?: createdConversationId, draft = draftSettings) }
+    val savedError = rememberSaveable(saver = ChatErrorSaver) { MutableStateFlow<ChatError?>(null) }
+    val viewModel = remember(conversationId) {
+        ChatViewModel(conversationId ?: createdConversationId, draft = draftSettings, _error = savedError)
+    }
     // Leaving this conversation (another one, a new chat, Models) ends the cache warm-up
     // that was preparing for the user's next message here. Keyed on the instance, so switching
     // conversations disposes the outgoing one's. The reply itself is not touched, see ChatViewModel.leave.
     DisposableEffect(viewModel) { onDispose { viewModel.leave() } }
     // Its row deleted from the Chats page while this screen was beneath it: back to a fresh draft.
     LaunchedEffect(viewModel) { viewModel.watchConversation() }
+    // A saved failure banner the history has moved past (the same chat, twice in the stack).
+    LaunchedEffect(viewModel) { viewModel.watchFailure() }
     // The tool prefix of its first message, built while the user reads or types (TEN-205).
     LaunchedEffect(viewModel) { viewModel.keepPrefixWarm() }
     val currentConversationId by viewModel.currentConversationId.collectAsState()
@@ -187,6 +192,8 @@ fun ChatScreen(
     }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
+    // Send, Resend, Regenerate or Try again with no model: the picker the "Load a model" chip opens.
+    LaunchedEffect(viewModel) { viewModel.modelPickerRequests.collect { pickerOpen = true } }
     // The params button lives in the shell's top bar (TEN-115), so it only signals; this screen owns
     // the sheet and its state. Same pattern as the Models "+" import request.
     // Two guards, both about a tap that must not be queued: only the screen on top reacts (during a
@@ -254,18 +261,17 @@ fun ChatScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        if (error is ChatError.ContextWindowFull) {
-            ContextWindowFullBanner(onDismiss = viewModel::clearError, modifier = Modifier.fillMaxWidth())
-        }
-        if (error is ChatError.GenerationFailed) {
-            GenerationFailedBanner(
-                onRetry = {
-                    viewModel.clearError()
-                    viewModel.regenerate()
-                },
+        // No `else`: a new ChatError does not compile until it is drawn here.
+        when (error) {
+            ChatError.ContextWindowFull ->
+                ContextWindowFullBanner(onDismiss = viewModel::clearError, modifier = Modifier.fillMaxWidth())
+            // The banner stays until the retry starts, which clears it.
+            is ChatError.GenerationFailed -> GenerationFailedBanner(
+                onRetry = viewModel::retry,
                 onDismiss = viewModel::clearError,
                 modifier = Modifier.fillMaxWidth(),
             )
+            null -> Unit
         }
         val currentItems = items
         Box(modifier = Modifier.weight(1f)) {
@@ -627,6 +633,15 @@ private fun RegenerateButton(onClick: () -> Unit) {
         )
     }
 }
+
+/**
+ * [ChatScreen]'s banner across a rebuilt composition or process death: [ChatError.GenerationFailed] alone, whose turn
+ * has no other way to be retried. A full context is dropped, the model loaded since may have a larger one.
+ */
+internal val ChatErrorSaver = Saver<MutableStateFlow<ChatError?>, String>(
+    save = { (it.value as? ChatError.GenerationFailed)?.lastMessageId },
+    restore = { MutableStateFlow(ChatError.GenerationFailed(it)) },
+)
 
 /**
  * [ChatScreen]'s draft settings across a rebuilt composition or process death. A map by field name, built on
