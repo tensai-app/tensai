@@ -270,8 +270,7 @@ internal fun resolveEmail(name: String, all: List<Contact>): Resolved {
  * at most [MaxCandidates] contacts, `more` when others matched. No match is an empty list with a `note`.
  *
  * Numbers and addresses are a personal read ([returnsPersonalContent], TEN-217): a draft or a search after it asks.
- * The lookups `draft_sms` and `draft_email` run themselves are not: the number or address goes into the intent, the model
- * only reads the name picked.
+ * The lookups `draft_sms` and `draft_email` run themselves are one too: their errors list names and numbers.
  */
 class FindContactTool(private val contacts: ContactsSource, private val inForeground: () -> Boolean) : Tool {
     override val name = "find_contact"

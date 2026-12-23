@@ -234,7 +234,7 @@ class PersonalReadGateTest {
         assertTrue(network.first { it.name == "web_search" }.asksFirst("""{"query":"x"}""", trust))
     }
 
-    /** "text Jade I'm late" as find_contact then draft_sms: the draft asks. draft_sms alone, resolving the name itself, does not. */
+    /** "text Jade I'm late" as find_contact then draft_sms: the draft asks. */
     @Test
     fun afterFindingAContactADraftSmsAsks() {
         val found = """{"contacts":[{"name":"Jade","phones":[{"type":"mobile","number":"0600000000"}]}]}"""

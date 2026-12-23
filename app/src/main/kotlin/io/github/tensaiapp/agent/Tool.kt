@@ -157,7 +157,8 @@ interface Tool {
     /**
      * What the tool returns can hold the user's personal data without being a [ToolTier.PersonalData] tool (TEN-215):
      * `search_chats` finds past replies that quoted a message or a code, a clipboard `get` a password just copied
-     * (TEN-216). Per call, from its [argsJson]. Read by [ConversationTrust.with] like that tier: afterwards nothing that
+     * (TEN-216), a draft to a contact name lists that contact's numbers when it cannot pick one. Per call, from its
+     * [argsJson]. Read by [ConversationTrust.with] like that tier: afterwards nothing that
      * sends or opens runs unasked, see [asksFirst].
      */
     fun returnsPersonalContent(argsJson: String): Boolean = false

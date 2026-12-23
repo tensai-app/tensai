@@ -292,7 +292,8 @@ class CreateEventTool(phone: PhoneActions, private val zone: () -> ZoneId = { Zo
 
 /**
  * Opens the messaging app with a text ready, the user presses send. The recipient is a number or a contact name
- * (TEN-186): a name is looked up in the contacts here, in the same call. The result says who was picked (`to`).
+ * (TEN-186): a name is looked up in the contacts here, in the same call. The result says who was picked (`to`), and
+ * with a name it is a personal read ([returnsPersonalContent]): an error can list the contacts and their numbers.
  */
 class DraftSmsTool(phone: PhoneActions, private val contacts: ContactsSource) : IntentTool(phone) {
     override val name = "draft_sms"
@@ -304,9 +305,14 @@ class DraftSmsTool(phone: PhoneActions, private val contacts: ContactsSource) : 
 
     override fun status(app: String) = draftStatus(app)
 
+    /** The recipient that is a contact name to look up, `null` with none or a number. */
+    private fun contactName(args: JSONObject) =
+        (args.optionalString("to") ?: args.optionalString("number"))?.takeUnless(::looksLikePhoneNumber)
+
+    override fun returnsPersonalContent(argsJson: String) = runCatching { contactName(JSONObject(argsJson)) != null }.getOrDefault(false)
+
     override suspend fun resolve(args: JSONObject, chose: MutableList<String>): JSONObject {
-        val recipient = args.optionalString("to") ?: args.optionalString("number") ?: return args
-        if (looksLikePhoneNumber(recipient)) return args
+        val recipient = contactName(args) ?: return args
         val what = "$recipient's number"
         val resolved = resolvePhone(recipient, contacts.loadContacts(nameLookupRefused(recipient, what), nameLookupBlocked(recipient, what)))
         chose += resolved.chose
@@ -331,7 +337,7 @@ class DraftSmsTool(phone: PhoneActions, private val contacts: ContactsSource) : 
 
 /**
  * Opens the mail app with an email ready, the user presses send. Each recipient is an address or a contact name
- * (TEN-186), looked up like [DraftSmsTool] does.
+ * (TEN-186), looked up like [DraftSmsTool] does, and a personal read like there.
  */
 class DraftEmailTool(phone: PhoneActions, private val contacts: ContactsSource) : IntentTool(phone) {
     override val name = "draft_email"
@@ -348,6 +354,9 @@ class DraftEmailTool(phone: PhoneActions, private val contacts: ContactsSource) 
 
     private fun recipients(args: JSONObject) =
         args.optionalString("to")?.split(',', ';')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+
+    override fun returnsPersonalContent(argsJson: String) =
+        runCatching { !recipients(JSONObject(argsJson)).all(::isAddress) }.getOrDefault(false)
 
     override suspend fun resolve(args: JSONObject, chose: MutableList<String>): JSONObject {
         val to = recipients(args)

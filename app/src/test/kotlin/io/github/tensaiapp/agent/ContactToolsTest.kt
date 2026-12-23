@@ -1,7 +1,15 @@
 package io.github.tensaiapp.agent
 
+import io.github.tensaiapp.engine.ChatMessage
+import io.github.tensaiapp.engine.DecodeEvent
+import io.github.tensaiapp.engine.DecodeRequest
+import io.github.tensaiapp.engine.MessageRole
+import io.github.tensaiapp.engine.ToolCall
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -63,6 +71,105 @@ class ContactToolsTest {
     private val zoe = Contact("Zoé Lefèvre", listOf(phone("06 39 98 13 44")), listOf("zoe@example.com"))
     private val sam = Contact("Sam", listOf(phone("06 39 98 14 01"), phone("06 39 98 15 02")), emptyList())
     private val book = listOf(jade, jadeP, zoe, sam, Contact("Samuel Roy", listOf(phone("06 39 98 16 55")), emptyList()))
+
+    // personal read
+
+    /**
+     * Runs a turn over [history] in which the model makes [calls], a list per reply, on a phone whose contacts are [book].
+     * Returns the tools that waited for the user: every card is denied, so nothing leaves.
+     */
+    private suspend fun asked(history: List<ChatMessage>, vararg calls: List<Pair<String, String>>): List<String> {
+        val contacts = FakeContacts(book + Contact("Zoé Lefèvre", listOf(phone("06 39 98 18 03")), listOf("z2@example.com")))
+        val tools = listOf(DraftSmsTool(FakePhone(), contacts), DraftEmailTool(FakePhone(), contacts), WebSearchTool { error("not run") })
+        val asked = mutableListOf<String>()
+        val gate = ConfirmationGate { _, tool ->
+            asked += tool.name
+            false
+        }
+        val replies = ArrayDeque(
+            calls.mapIndexed { i, reply -> reply.mapIndexed { j, (name, args) -> ToolCall("c$i-$j", name, args) } } + listOf(emptyList()),
+        )
+        val generator = object : ReplyGenerator {
+            override fun generate(request: DecodeRequest): Flow<DecodeEvent> = flow {
+                val made = replies.removeFirst()
+                emit(DecodeEvent.ToolTurn(if (made.isEmpty()) "done" else "", null, made, toolsIgnored = false, toolParseFailed = false, truncated = false))
+            }
+        }
+        AgentRuntime(ToolRegistry(tools) { ToolTier.entries.toSet() }, gate).run(DecodeRequest(history), generator).toList()
+        return asked
+    }
+
+    private val go = listOf(ChatMessage(MessageRole.User, "go"))
+    private val search = listOf("web_search" to """{"query":"06 39 98 14 01"}""")
+
+    @Test
+    fun aSearchAfterADraftSmsThatListedNumbersAsks() = runBlocking {
+        // Resolved to the only mobile: the result names the contact.
+        assertEquals(listOf("web_search"), asked(go, listOf("draft_sms" to """{"to":"Jade Martin","body":"hi"}"""), search))
+        // Two numbers, neither one the only mobile: the error lists both.
+        assertEquals(listOf("web_search"), asked(go, listOf("draft_sms" to """{"to":"Sam","body":"hi"}"""), search))
+    }
+
+    @Test
+    fun aSearchAfterADraftEmailByNameAsks() = runBlocking {
+        // Two contacts of that name: the error lists them.
+        assertEquals(listOf("web_search"), asked(go, listOf("draft_email" to """{"to":"Zoé Lefèvre"}"""), search))
+        assertEquals(listOf("web_search"), asked(go, listOf("draft_email" to """{"to":"a@example.com, martin"}"""), search))
+    }
+
+    @Test
+    fun aSearchAfterADraftToATypedRecipientDoesNotAsk() = runBlocking {
+        assertEquals(emptyList<String>(), asked(go, listOf("draft_sms" to """{"to":"06 39 98 14 01","body":"hi"}"""), search))
+        assertEquals(emptyList<String>(), asked(go, listOf("draft_sms" to """{"body":"hi"}"""), search))
+        assertEquals(emptyList<String>(), asked(go, listOf("draft_email" to """{"to":"a@example.com;b@example.com"}"""), search))
+    }
+
+    @Test
+    fun aSearchInTheSameReplyAsTheDraftAsks() = runBlocking {
+        assertEquals(listOf("web_search"), asked(go, listOf("draft_sms" to """{"to":"Sam","body":"hi"}""") + search))
+    }
+
+    /** The mark is read from the arguments, the lookup is made by [Tool.execute]: the two must agree. */
+    @Test
+    fun aDraftIsAPersonalReadExactlyWhenItLoadsTheContacts() = runBlocking {
+        val sms = { contacts: ContactsSource -> DraftSmsTool(FakePhone(), contacts) }
+        val mail = { contacts: ContactsSource -> DraftEmailTool(FakePhone(), contacts) }
+        val byNumberKey = """{"number":"Sam"}"""
+        val emptyTo = """{"to":"","number":"Sam"}"""
+        val list = """{"to":["a@b.com","Sam"]}"""
+        val digits = """{"to":612345678}"""
+        val cases = listOf(
+            sms to byNumberKey,
+            sms to emptyTo,
+            sms to list,
+            sms to digits,
+            sms to """{"to":"06 39 98 14 01","body":"hi"}""",
+            mail to byNumberKey,
+            mail to emptyTo,
+            mail to list,
+            mail to digits,
+            mail to """{"to":"a@b.com"}""",
+        )
+        for ((draft, args) in cases) {
+            val contacts = FakeContacts(book)
+            val tool = draft(contacts)
+            tool.execute(args)
+            assertEquals("${tool.name} $args", contacts.loaded > 0, tool.returnsPersonalContent(args))
+        }
+    }
+
+    /** A reopened chat replays the stored call and result: the mark is read from them again. */
+    @Test
+    fun theDraftStillCountsInAReopenedChat() = runBlocking {
+        for ((tool, args) in listOf("draft_sms" to """{"to":"Sam","body":"hi"}""", "draft_email" to """{"to":"Sam"}""")) {
+            val stored = go + listOf(
+                ChatMessage(MessageRole.Assistant, "", toolCalls = listOf(ToolCall("old", tool, args))),
+                ChatMessage(MessageRole.Tool, "Error: Sam has several numbers", toolCallId = "old"),
+                ChatMessage(MessageRole.User, "now search it"),
+            )
+            assertEquals(tool, listOf("web_search"), asked(stored, search))
+        }
+    }
 
     // name or number
 
