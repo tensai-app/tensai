@@ -465,8 +465,8 @@ data class DecodeRequest(
  *
  * @param tokensGenerated llama.cpp's count of sampled tokens for the whole reply, reasoning
  *   tokens included (TEN-79). Unchanged by TEN-109.
- * @param tokPerSec generation throughput: [tokensGenerated] over the time spent *after* the first
- *   token, i.e. `(total - ttftMs)`, so prefill is excluded and the figure is comparable with
+ * @param tokPerSec generation throughput: the tokens after the first over the time spent *after*
+ *   it, i.e. `(total - ttftMs)`, so prefill is excluded and the figure is comparable with
  *   llama.kt's tg numbers (TEN-109, see [generationTokPerSec]). `0` when it can't be measured
  *   (fewer than 2 tokens, or no time after TTFT): the UI then shows no tok/s. Rows stored before
  *   TEN-109 hold the old definition, `tokensGenerated / total` with prefill included, and are not
@@ -498,7 +498,8 @@ data class DecodeTimings(
 )
 
 /**
- * Generation speed in tokens/s, prefill excluded (TEN-109): `tokens / (totalMs - ttftMs)`.
+ * Generation speed in tokens/s, prefill excluded (TEN-109): `(tokens - 1) / (totalMs - ttftMs)`.
+ * The first of the [tokens] comes out of the prefill, so it is in [ttftMs] and not in the window.
  *
  * Returns `0f` when there is no meaningful decode window: fewer than 2 tokens (the single token
  * lands at TTFT, so what is left of the total is noise) or `ttftMs >= totalMs`. Callers treat `0`
@@ -507,7 +508,7 @@ data class DecodeTimings(
 fun generationTokPerSec(tokens: Int, totalMs: Long, ttftMs: Long): Float {
     val decodeMs = totalMs - ttftMs
     if (tokens < 2 || decodeMs <= 0L) return 0f
-    return tokens * 1000f / decodeMs
+    return (tokens - 1) * 1000f / decodeMs
 }
 
 /** An event emitted while streaming a [DecodeRequest]. */

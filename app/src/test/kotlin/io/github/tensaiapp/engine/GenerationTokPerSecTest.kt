@@ -7,14 +7,16 @@ import org.junit.Test
 class GenerationTokPerSecTest {
     @Test
     fun `prefill is excluded from the time base`() {
-        // 232 tok, 92 567 ms TTFT, 138 567 ms total: 46 000 ms of decode, 5.04 tok/s.
+        // 232 tok, 92 567 ms TTFT, 138 567 ms total: 231 tok in 46 000 ms of decode, 5.02 tok/s.
         // The old definition (232 / 138.567 s) gave 1.67.
-        assertEquals(5.043f, generationTokPerSec(232, 138_567L, 92_567L), 0.001f)
+        assertEquals(5.022f, generationTokPerSec(232, 138_567L, 92_567L), 0.001f)
     }
 
     @Test
-    fun `no prefill gives the plain ratio`() {
-        assertEquals(10f, generationTokPerSec(10, 1_000L, 0L), 0.0001f)
+    fun `the first token is not part of the decode window`() {
+        // Sampled at TTFT, then 10 more in one second.
+        assertEquals(10f, generationTokPerSec(11, 1_500L, 500L), 0.0001f)
+        assertEquals(1f, generationTokPerSec(2, 1_500L, 500L), 0.0001f)
     }
 
     @Test

@@ -22,7 +22,9 @@ internal object DecodeOutcome {
      * @param budgetStopReason set when [ReasoningBudgetTracker] cut the decode short itself; it saw
      *   the ending first-hand and so outranks anything inferred here. Except a negative
      *   [tokensPredicted], which says there was no ending to see.
-     * @param tokensPredicted tokens llama.cpp actually sampled, as returned by `completion()`.
+     * @param tokensPredicted tokens llama.cpp actually sampled, as returned by `completion()`:
+     *   every one of them, the end token excluded, so a reply that spent its cap counts [nPredict],
+     *   or a few more when the cap fell inside a character, which llama.cpp finishes.
      *   **Not** a count of token callbacks — see this object's KDoc. Negative is not a count at
      *   all: it means a C++ exception escaped the decode and `tensai_jni.cpp`'s JNI guard answered
      *   with a sentinel instead of letting it kill the process (TEN-91). Answered with
