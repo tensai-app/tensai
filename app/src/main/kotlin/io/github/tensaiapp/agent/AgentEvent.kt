@@ -52,14 +52,17 @@ data class ToolCallOutcome(
     val destination: String?,
 ) {
     companion object {
-        /** A call Stop cut short, or never let start: [AgentRuntime.run] cannot emit it once its collector is cancelled. */
+        /**
+         * A call a stopped turn cut short, or never let start: [AgentRuntime.run] cannot emit it once its collector is
+         * cancelled. Which of the two is not known here, so the model is told it may have run.
+         */
         fun stopped(call: ToolCall, tier: ToolTier?, now: Long) = ToolCallOutcome(
             call = call,
             tier = tier,
             status = ToolCallStatus.Stopped,
             startedAt = now,
             durationMs = 0,
-            output = "Error: stopped by the user.",
+            output = "Error: the turn was stopped before this call's result was read. It may have run: do not repeat it without asking the user.",
             resultTokens = 0,
             destination = null,
         )

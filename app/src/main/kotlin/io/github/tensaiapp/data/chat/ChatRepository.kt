@@ -95,6 +95,10 @@ class ChatRepository(private val dao: ChatDao, private val now: () -> Long = Sys
     /** Sets [id]'s [MessageEntity.sendState], `null` once it goes out. */
     suspend fun setSendState(id: String, sendState: SendState?) = dao.updateSendState(id, sendState?.name)
 
+    /** [messageId] becomes [SendState.NotSent] if it is still [SendState.Pending]: a message that went out is left alone. */
+    suspend fun markStillWaitingNotSent(messageId: String) =
+        dao.replaceMessageSendState(messageId, SendState.Pending.name, SendState.NotSent.name)
+
     /**
      * The waiting messages [messageIds] become [SendState.NotSent]: their wait was cut (a model switch, the
      * notification's Stop), see [io.github.tensaiapp.runtime.ChatTurns.dispatchPending]. A tap sends them.

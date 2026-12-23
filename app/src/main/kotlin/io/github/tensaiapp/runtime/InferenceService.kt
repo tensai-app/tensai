@@ -20,12 +20,14 @@ import io.github.tensaiapp.data.withAppLanguage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
  * Keeps the process foreground-priority for as long as a model is resident
  * in RAM (a 2-4 GB weight set is exactly the kind of thing the OOM killer
- * reclaims first from a background process), and renders [QueueState] as
+ * reclaims first from a background process), and renders [QueueState], with
+ * whether a chat turn is open ([ChatTurns]), as
  * the persistent notification described in the V1 spec.
  *
  * This service is purely a "RAM anchor + notification renderer" — it is
@@ -68,15 +70,16 @@ class InferenceService : Service() {
         // starting — post an initial notification synchronously from
         // whatever the current state already is, then let the observer
         // below keep it in sync from that point on.
-        startForegroundCompat(buildNotification(RuntimeGraph.inferenceQueue.state.value))
+        startForegroundCompat(buildNotification(RuntimeGraph.inferenceQueue.state.value, RuntimeGraph.chatTurns.running.value.isNotEmpty()))
 
         observerJob = RuntimeGraph.applicationScope.launch {
             var currentLanguage: AppLanguage? = null
             combine(
                 RuntimeGraph.inferenceQueue.state,
                 RuntimeGraph.languageRepository.language.distinctUntilChanged(),
-                ::Pair,
-            ).collect { (state, language) ->
+                RuntimeGraph.chatTurns.running.map { it.isNotEmpty() }.distinctUntilChanged(),
+                ::Triple,
+            ).collect { (state, language, turnOpen) ->
                 if (language != currentLanguage) {
                     currentLanguage = language
                     localized = withAppLanguage(language)
@@ -88,7 +91,7 @@ class InferenceService : Service() {
                     ServiceCompat.stopForeground(this@InferenceService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
-                    postNotification(buildNotification(state))
+                    postNotification(buildNotification(state, turnOpen))
                 }
             }
         }
@@ -200,7 +203,7 @@ class InferenceService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    private fun buildNotification(state: QueueState): Notification {
+    private fun buildNotification(state: QueueState, turnOpen: Boolean): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
@@ -230,7 +233,13 @@ class InferenceService : Service() {
                     .setProgress(100, percent, false)
             }
 
-            is QueueState.ModelReady -> {
+            // Between two generations of a turn: a tool runs or a card waits, "ready" and Unload would be wrong.
+            is QueueState.ModelReady -> if (offersStop(state, turnOpen)) {
+                builder
+                    .setContentTitle(localized.getString(R.string.notification_turn_title, state.info.name))
+                    .setProgress(0, 0, true)
+                    .addAction(R.drawable.ic_launcher_monochrome, localized.getString(R.string.notification_action_stop), actionPendingIntent(ACTION_STOP_GENERATION))
+            } else {
                 builder
                     .setContentTitle(localized.getString(R.string.notification_ready_title, state.info.name))
                     // LoadedModelInfo currently has no RAM-size field to surface here — see
@@ -277,3 +286,7 @@ class InferenceService : Service() {
         // (single client); revisit if the notification should ever say who's asking.
     }
 }
+
+/** Whether the notification offers Stop: a generation runs, or a chat turn is open between two of them. */
+internal fun offersStop(state: QueueState, turnOpen: Boolean): Boolean =
+    state is QueueState.Generating || (turnOpen && state is QueueState.ModelReady)

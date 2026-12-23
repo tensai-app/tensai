@@ -1,5 +1,7 @@
 package io.github.tensaiapp.runtime
 
+import io.github.tensaiapp.engine.SamplingConfig
+import io.github.tensaiapp.engine.StopReason
 import io.github.tensaiapp.data.session.SessionRestoreOutcome
 import io.github.tensaiapp.data.session.SessionSaveOutcome
 import io.github.tensaiapp.engine.BackendHint
@@ -804,6 +806,37 @@ class InferenceQueueTest {
 
     private fun readPrivateField(queue: InferenceQueue, name: String): Any =
         InferenceQueue::class.java.getDeclaredField(name).apply { isAccessible = true }.get(queue)!!
+
+    /** A turn registered too late for [InferenceQueue.endOpenTurns] still generates on no other model. */
+    @Test
+    fun aGenerationForAModelThatIsGoneCancelsAndMarksTheStop() = runBlocking {
+        val queue = InferenceQueue(FakeEngine())
+        val started = queue.loadModel(ModelLoadConfig(path = "a.gguf", modelId = "a"))
+        queue.loadModel(ModelLoadConfig(path = "b.gguf", modelId = "b"))
+        val signal = GenerationStopSignal()
+        val request = DecodeRequest(messages = emptyList(), sampling = SamplingConfig())
+
+        val events = mutableListOf<DecodeEvent>()
+        val outcome = runCatching { queue.generate(request, signal, expectedModel = started).collect { events += it } }
+
+        assertTrue(outcome.exceptionOrNull() is CancellationException)
+        assertTrue(events.isEmpty())
+        assertEquals(StopReason.ModelReleased, signal.stopReason)
+        assertTrue(queue.state.value is QueueState.ModelReady)
+    }
+
+    /** A load refused for a missing file releases nothing, so it asks no turn to stop. */
+    @Test
+    fun aLoadOfAMissingFileLeavesTheTurnsAlone() = runBlocking {
+        val queue = InferenceQueue(FakeEngine(), modelFileExists = { it != "gone.gguf" })
+        queue.loadModel(ModelLoadConfig(path = "a.gguf"))
+        var asked = 0
+        queue.endOpenTurns = { asked++; emptyList() }
+
+        runCatching { queue.loadModel(ModelLoadConfig(path = "gone.gguf")) }
+
+        assertEquals(0, asked)
+    }
 
     /** Tracks how many times [loadModel] actually reached the engine — the thing TEN-50's fix avoids doubling. */
     private class FakeEngine(

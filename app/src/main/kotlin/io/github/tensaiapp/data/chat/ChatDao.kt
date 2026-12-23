@@ -104,6 +104,10 @@ interface ChatDao {
     @Query("UPDATE messages SET sendState = :sendState WHERE id = :id")
     suspend fun updateSendState(id: String, sendState: String?)
 
+    /** Moves the message [id] to the [to] send state if it is in [from], see [ChatRepository.markStillWaitingNotSent]. */
+    @Query("UPDATE messages SET sendState = :to WHERE id = :id AND sendState = :from")
+    suspend fun replaceMessageSendState(id: String, from: String, to: String)
+
     /** Moves every message in the [from] send state to [to], see [ChatRepository.markWaitingNotSent]. */
     @Query("UPDATE messages SET sendState = :to WHERE sendState = :from")
     suspend fun replaceSendState(from: String, to: String)

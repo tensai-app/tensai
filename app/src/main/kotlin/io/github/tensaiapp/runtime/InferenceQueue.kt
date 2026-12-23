@@ -13,6 +13,7 @@ import io.github.tensaiapp.engine.LoadedModelInfo
 import io.github.tensaiapp.engine.MessageRole
 import io.github.tensaiapp.engine.ModelLoadConfig
 import io.github.tensaiapp.engine.ModelLoadException
+import io.github.tensaiapp.engine.StopReason
 import io.github.tensaiapp.engine.ToolDefinition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -144,9 +145,9 @@ private fun ModelLoadConfig.dedupKey(): ModelLoadConfig = copy(onProgress = null
  * the same [InferenceQueue.cancelActive] and so labels what it cancels, where it used to be
  * deliberately left unlabelled for want of anywhere to put the fact.
  *
- * Deliberately a plain "was it asked for", not "why": a cancellation the queue did not initiate
- * (the collector walking away, a model swap) leaves this `false`, which is what lets a caller tell
- * a stop from any other way its collection can end.
+ * A cancellation nobody asked for (the collector walking away) leaves this `false`, which is what
+ * lets a caller tell a stop from any other way its collection can end. The one "why" it carries is
+ * [modelReleased]: a load or an unload stopped the turn, recorded apart from a press on Stop.
  */
 class GenerationStopSignal {
 
@@ -157,11 +158,24 @@ class GenerationStopSignal {
     @Volatile
     private var requested = false
 
-    /** Whether [InferenceQueue.cancelActive] cancelled *this* generation. */
+    /** Whether a stop was asked for *this* generation, see [markRequested]. */
     val wasRequested: Boolean get() = requested
 
-    /** Set by [InferenceQueue.cancelActive], and by nothing else — see this class's KDoc. */
-    internal fun markRequested() {
+    @Volatile
+    private var released = false
+
+    /** The stop came from a load or an unload of the model the turn was on, see [InferenceQueue.endOpenTurns]. */
+    val modelReleased: Boolean get() = released
+
+    /** What a generation this signal stopped is recorded as. */
+    val stopReason: StopReason get() = if (released) StopReason.ModelReleased else StopReason.Cancelled
+
+    /**
+     * Set by whatever stops a turn or a generation: [InferenceQueue.cancelActive], [ChatTurns], and
+     * [InferenceQueue.generate] for a turn whose model is gone. See this class's KDoc.
+     */
+    internal fun markRequested(modelReleased: Boolean = false) {
+        if (modelReleased) released = true
         requested = true
     }
 }
@@ -285,6 +299,19 @@ class InferenceQueue(
      */
     var onBeforeModelSwap: (suspend () -> Unit)? = null
 
+    /**
+     * Stops the open chat turns because the resident model is about to be released, and answers their jobs
+     * for the release to wait for. A turn is more than its generations: between two of them a tool runs or
+     * a card waits, the state reads [QueueState.ModelReady], and nothing else here would hold the model.
+     *
+     * Every release is something the user asked for (a load, an unload), so the turn gives way. Asked again
+     * until it answers nothing, so a turn registered while the last ones wound down is stopped too.
+     *
+     * Runs under [mutex]: it must only cancel, never wait and never call back into this queue. A turn takes
+     * the mutex on its way out, so its jobs are joined outside of it.
+     */
+    var endOpenTurns: (() -> List<Job>)? = null
+
     /** The [Job] of the generation currently producing events, and the signal it reports a stop on. */
     private class ActiveGeneration(val job: Job, val stopSignal: GenerationStopSignal?)
 
@@ -404,11 +431,14 @@ class InferenceQueue(
     suspend fun loadModel(config: ModelLoadConfig): LoadedModelInfo {
         while (true) {
             var pendingJob: Job? = null
+            var turns = emptyList<Job>()
             val info = mutex.withLock {
                 val current = _state.value
                 val resident = current.residentModel
                 when {
                     loadedConfig == config.dedupKey() && resident != null -> resident
+                    // Not for a load that is going to be refused: it releases nothing.
+                    modelFileExists(config.path) && endTurnsLocked().also { turns = it }.isNotEmpty() -> null
                     current is QueueState.Generating -> {
                         // Someone is generating right now — stop them first (see class KDoc),
                         // then retry once they've fully wound down.
@@ -426,10 +456,14 @@ class InferenceQueue(
                 }
             }
             if (info != null) return info
+            turns.forEach { it.join() }
             pendingJob?.cancel()
             pendingJob?.join()
         }
     }
+
+    /** [endOpenTurns], when there is a model to take from them. Must only be called while holding [mutex]. */
+    private fun endTurnsLocked(): List<Job> = if (loadedModel == null) emptyList() else endOpenTurns?.invoke().orEmpty()
 
     /**
      * The live [Job] behind the [QueueState.Generating] the caller just read, for it to cancel and
@@ -596,8 +630,12 @@ class InferenceQueue(
     suspend fun unloadModel() {
         while (true) {
             var pendingJob: Job? = null
+            var turns = emptyList<Job>()
             val done = mutex.withLock {
-                if (_state.value is QueueState.Generating) {
+                turns = endTurnsLocked()
+                if (turns.isNotEmpty()) {
+                    false
+                } else if (_state.value is QueueState.Generating) {
                     pendingJob = liveGenerationJobLocked()
                     false
                 } else if (activeWarmUp != null) {
@@ -616,6 +654,7 @@ class InferenceQueue(
                 }
             }
             if (done) return
+            turns.forEach { it.join() }
             pendingJob?.cancel()
             pendingJob?.join()
         }
@@ -644,6 +683,10 @@ class InferenceQueue(
      * @param stopSignal marked if — and only if — [cancelActive] is what ends *this* generation,
      *   so the collector can tell a stop the user asked for from every other way its collection
      *   can end (TEN-79). Optional: a caller with nothing to record about it passes none.
+     * @param expectedModel the model the caller's turn started on. If it is not the resident one any more,
+     *   nothing is generated: [stopSignal] is marked and the collection is cancelled, a turn never goes on
+     *   with another model. [endOpenTurns] stops a turn before its model goes, this covers one that had
+     *   not registered yet. `null` skips the check.
      * @param onStart runs under [mutex] as this call takes the queue, before anything touches the
      *   cache, and not at all for a rejected call: from here the cache is the caller's, and no
      *   [saveSession] can land between this and the decode. Must not suspend or throw.
@@ -651,6 +694,7 @@ class InferenceQueue(
     fun generate(
         request: DecodeRequest,
         stopSignal: GenerationStopSignal? = null,
+        expectedModel: LoadedModelInfo? = null,
         onStart: (() -> Unit)? = null,
     ): Flow<DecodeEvent> = channelFlow {
         // Whether this call took the queue over — i.e. published the two writes below and so owes
@@ -664,9 +708,13 @@ class InferenceQueue(
         var wasPrefixOnly = false
         // The cache holds no tool prefix at all, see [holdsNoToolPrefix].
         var heldNoTools = false
+        var released = false
         val model = underLockWithoutWarmUp {
             val current = _state.value
-            if (current is QueueState.ModelReady) {
+            if (expectedModel != null && current.residentModel != expectedModel) {
+                released = true
+                null
+            } else if (current is QueueState.ModelReady) {
                 // Ahead of the claim below: a throw here leaves the queue as it was.
                 onStart?.invoke()
                 acquired = true
@@ -690,6 +738,10 @@ class InferenceQueue(
         }
 
         try {
+            if (released) {
+                stopSignal?.markRequested(modelReleased = true)
+                throw CancellationException("The turn's model is not loaded any more")
+            }
             if (model == null) {
                 // Inside the `try`, so this exit runs the cleanup below like any other. Outside
                 // it, a rejection issued *after* `acquired` left the queue on `Generating` with

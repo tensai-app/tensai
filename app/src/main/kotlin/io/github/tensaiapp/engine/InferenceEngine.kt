@@ -441,6 +441,12 @@ enum class StopReason {
      * whoever pressed the button, and for what it cannot be confused with.
      */
     Cancelled,
+
+    /**
+     * As [Cancelled], but because the user loaded another model or unloaded this one while the turn was
+     * open. Recorded by the app, never reported in [DecodeStats].
+     */
+    ModelReleased,
 }
 
 /**

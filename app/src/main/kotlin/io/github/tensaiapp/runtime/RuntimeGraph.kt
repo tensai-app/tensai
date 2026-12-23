@@ -165,6 +165,11 @@ object RuntimeGraph {
             }
         }
 
+        // A load or an unload stops the open turns first, see [InferenceQueue.endOpenTurns].
+        inferenceQueue.endOpenTurns = {
+            chatTurns.endForModelRelease { unsent -> applicationScope.launch { markNotSent(unsent) } }
+        }
+
         // TEN-78's third save trigger — see [saveSessionAfterBackgroundedGeneration] for why the
         // other two structurally cannot cover a reply that finishes after the user has left. Same
         // fire-and-forget shape as the two below, except this one never returns: it collects

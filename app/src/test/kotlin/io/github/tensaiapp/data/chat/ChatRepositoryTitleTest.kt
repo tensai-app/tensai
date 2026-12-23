@@ -145,6 +145,10 @@ class ChatRepositoryTitleTest {
             messages.values.forEach { list -> list.replaceAll { if (it.id == id) it.copy(sendState = sendState) else it } }
         }
 
+        override suspend fun replaceMessageSendState(id: String, from: String, to: String) {
+            messages.values.forEach { list -> list.replaceAll { if (it.id == id && it.sendState == from) it.copy(sendState = to) else it } }
+        }
+
         override suspend fun replaceSendState(from: String, to: String) {
             messages.values.forEach { list -> list.replaceAll { if (it.sendState == from) it.copy(sendState = to) else it } }
         }

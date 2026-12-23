@@ -1489,6 +1489,8 @@ class AgentRuntimeTest {
         assertEquals(ToolCallStatus.Stopped, outcome.status)
         assertEquals(7L, outcome.startedAt)
         assertEquals("stopped", outcome.status.storageName)
+        // A tool that was running may have done its action: the model must not read this as not done.
+        assertTrue(outcome.output, "It may have run" in outcome.output)
     }
 
     @Test

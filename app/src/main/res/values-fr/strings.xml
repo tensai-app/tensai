@@ -231,6 +231,7 @@
 
     <string name="chat_reply_failed">échec de la génération</string>
     <string name="chat_reply_stopped">interrompue</string>
+    <string name="chat_reply_stopped_model">interrompue : modèle déchargé ou changé</string>
 
     <string name="chat_message_pending">En attente d\'envoi</string>
     <string name="chat_message_not_sent">non envoyé, toucher pour envoyer</string>
@@ -598,6 +599,7 @@
     <string name="notification_ready_text">Prêt · toucher pour ouvrir</string>
     <string name="notification_action_unload">Décharger</string>
     <string name="notification_generating_title">%1$s réfléchit…</string>
+    <string name="notification_turn_title">%1$s prépare une réponse</string>
     <string name="notification_action_stop">Arrêter</string>
     <string name="notification_idle_title">Inactif</string>
 

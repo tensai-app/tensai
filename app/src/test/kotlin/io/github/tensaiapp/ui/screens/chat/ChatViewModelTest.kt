@@ -57,6 +57,7 @@ import io.github.tensaiapp.runtime.ActiveSessionTracker
 import io.github.tensaiapp.runtime.ChatTurns
 import io.github.tensaiapp.runtime.AppForegroundTracker
 import io.github.tensaiapp.runtime.InferenceQueue
+import io.github.tensaiapp.runtime.residentModelId
 import io.github.tensaiapp.runtime.PartTokenCache
 import io.github.tensaiapp.runtime.QueueState
 import io.github.tensaiapp.ui.tools.ToolCallState
@@ -97,7 +98,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 
 /**
  * Fast, JVM-only unit tests for [ChatViewModel]'s TEN-62 conversation-switch handling — a
@@ -109,6 +112,10 @@ import org.junit.Test
  * the same class exercised against a real engine/model/device for [send]/[stop]'s own behavior.
  */
 class ChatViewModelTest {
+
+    /** Many tests park a turn (a tool, a card, a held reply): one that a regression leaves parked fails here, not never. */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(30)
 
     private lateinit var storageRoot: File
     private lateinit var chatDao: FakeChatDao
@@ -166,6 +173,12 @@ class ChatViewModelTest {
         memoryEnabled = true
         partTokens = PartTokenCache()
         chatTurns = ChatTurns()
+        // Wired as `RuntimeGraph` wires it, see `InferenceQueue.endOpenTurns`.
+        inferenceQueue.endOpenTurns = {
+            chatTurns.endForModelRelease { unsent ->
+                CoroutineScope(answerJob).launch(Dispatchers.Unconfined) { chatRepository.markNotSent(unsent.map { it.messageId }) }
+            }
+        }
         grantedTiers.value = setOf(ToolTier.Local)
         chatRepository = ChatRepository(chatDao, now = fixedClock::millis)
         modelRepository = ModelRepository(
@@ -2370,6 +2383,332 @@ class ChatViewModelTest {
         }
     }
 
+    /** A turn of a new chat waiting on the confirmation card of an `erase` call. Answers its view model. */
+    private suspend fun CoroutineScope.aTurnWaitingOnACard(): ChatViewModel {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(eraser())), gate = confirmationGate)
+        loadFakeModel(supportsTools = true)
+        engine.scriptQueue += toolCallsReply(ToolCall("c1", "erase", """{"id":1}"""))
+        val id = chatRepository.createConversation(modelId = null)
+        val viewModel = newViewModel(id)
+        viewModel.send("erase fact 1")
+        withTimeout(5_000) { confirmationGate.pending.first { it.isNotEmpty() } }
+        return viewModel
+    }
+
+    /** The cut turn is over, its call closed, the chat says why, and nothing more was asked of any model. */
+    private suspend fun CoroutineScope.assertStoppedForTheModel(conversationId: String) {
+        assertTrue(chatTurns.running.value.isEmpty())
+        assertTrue(confirmationGate.pending.value.isEmpty())
+        assertEquals(listOf("stopped"), chatDao.toolCalls.map { it.status })
+        val stored = chatDao.observeMessages(conversationId).first()
+        assertEquals(listOf("user", "assistant", "tool", "assistant"), stored.map { it.role })
+        assertEquals(StopReason.ModelReleased.name, stored.last().stopReason)
+        assertEquals("", stored.last().content)
+        assertEquals(1, engine.requests.size)
+        assertEquals(ReplyEnding.ModelReleased, newViewModelMessages(conversationId).last().ending)
+    }
+
+    private suspend fun CoroutineScope.newViewModelMessages(conversationId: String) = buildViewModel(conversationId).messages.first()
+
+    private suspend fun loadOtherModel() {
+        importModel(id = "other", fileName = "other.gguf")
+        loadImportedModel("other")
+    }
+
+    @Test
+    fun anUnloadDuringAToolStopsTheTurnFirst() = runBlocking {
+        val id = aTurnHangingInATool().currentConversationId.value!!
+
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+
+        assertEquals(QueueState.Idle, inferenceQueue.state.value)
+        assertStoppedForTheModel(id)
+    }
+
+    @Test
+    fun anUnloadDuringACardStopsTheTurnFirst() = runBlocking {
+        val id = aTurnWaitingOnACard().currentConversationId.value!!
+
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+
+        assertEquals(QueueState.Idle, inferenceQueue.state.value)
+        assertStoppedForTheModel(id)
+    }
+
+    @Test
+    fun loadingAnotherModelDuringAToolStopsTheTurnFirst() = runBlocking {
+        val id = aTurnHangingInATool().currentConversationId.value!!
+
+        withTimeout(5_000) { loadOtherModel() }
+
+        assertEquals("other", inferenceQueue.residentModelId)
+        assertStoppedForTheModel(id)
+    }
+
+    @Test
+    fun loadingAnotherModelDuringACardStopsTheTurnFirst() = runBlocking {
+        val id = aTurnWaitingOnACard().currentConversationId.value!!
+
+        withTimeout(5_000) { loadOtherModel() }
+
+        assertEquals("other", inferenceQueue.residentModelId)
+        assertStoppedForTheModel(id)
+    }
+
+    /** A repeat load of the resident model releases nothing, so it stops nothing. */
+    @Test
+    fun loadingTheResidentModelAgainLeavesTheTurnRunning() = runBlocking {
+        val viewModel = aTurnHangingInATool()
+
+        loadImportedModel(MODEL_ID)
+
+        assertEquals(1, chatTurns.running.value.size)
+        viewModel.stop()
+        awaitGeneration()
+    }
+
+    /** The model changes between the send and the turn's start: nothing is generated on the other one. */
+    @Test
+    fun aTurnNeverStartsOnAnotherModelThanTheOneItWasSentOn() = runBlocking {
+        loadFakeModel()
+        importModel(id = "other", fileName = "other.gguf")
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("hi")
+        loadImportedModel("other")
+        awaitGeneration()
+
+        assertTrue(engine.requests.isEmpty())
+        val stored = chatDao.observeMessages(id).first()
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+        assertEquals(StopReason.ModelReleased.name, stored.last().stopReason)
+        assertTrue(chatTurns.running.value.isEmpty())
+    }
+
+    /** The notification's Stop while a card waits: the card goes, the call is closed, the turn lets go. */
+    @Test
+    fun theNotificationsStopEndsATurnWaitingOnACard() = runBlocking {
+        aTurnWaitingOnACard()
+
+        inferenceQueue.cancelActive()
+        chatTurns.stopAll()
+        awaitGeneration()
+
+        assertTrue(chatTurns.running.value.isEmpty())
+        assertTrue(confirmationGate.pending.value.isEmpty())
+        assertEquals(listOf("stopped"), chatDao.toolCalls.map { it.status })
+    }
+
+    @Test
+    fun aTurnThatFailedLetsGoOfTheModel() = runBlocking {
+        loadFakeModel()
+        engine.scriptedEvents = listOf(DecodeEvent.Error(RuntimeException("out of memory")))
+        val id = chatRepository.createConversation(modelId = null)
+
+        newViewModel(id).send("hi")
+        awaitGeneration()
+
+        assertTrue(chatTurns.running.value.isEmpty())
+    }
+
+    /** A card left behind is answered for nobody, and the other chat's message then goes out. */
+    @Test
+    fun aSendInAnotherChatGoesOutOnceTheCardIsAbandoned() = runBlocking {
+        val viewModelA = aTurnWaitingOnACard()
+        engine.scriptQueue += answerReply("Not erased.")
+        val b = chatRepository.createConversation(modelId = null)
+        newViewModel(b).send("hi")
+        awaitWaiting(b)
+
+        viewModelA.leave()
+        awaitQueueDrained()
+
+        assertEquals(listOf("user", "assistant"), chatDao.observeMessages(b).first().map { it.role })
+    }
+
+    /** A reply of an agent turn streaming, tools on, held before its terminal event. Answers the chat's id. */
+    private suspend fun CoroutineScope.anAgentReplyMidDecode(): String {
+        agentRuntime = AgentRuntime(ToolRegistry(listOf(Noter())))
+        loadFakeModel(supportsTools = true)
+        holdTheNextReply()
+        val id = chatRepository.createConversation(modelId = null)
+        newViewModel(id).send("go")
+        awaitStreamingReply(id)
+        assertTrue(engine.requests.single().tools.isNotEmpty())
+        return id
+    }
+
+    /** With tools the raw text is held until the engine reports its split, so the script gives both. */
+    private fun holdTheNextReply() {
+        engine.scriptedEvents = listOf(DecodeEvent.Token("hi"), DecodeEvent.Parsed("hi", null))
+        engine.hangBeforeTerminal = true
+    }
+
+    private suspend fun assertCutReplyRecorded(conversationId: String) {
+        val stored = chatDao.observeMessages(conversationId).first()
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+        assertEquals("hi", stored.last().content)
+        assertEquals(StopReason.ModelReleased.name, stored.last().stopReason)
+        assertTrue(chatTurns.running.value.isEmpty())
+    }
+
+    @Test
+    fun anUnloadInTheMiddleOfAnAgentReplyIsRecordedAsTheModelReleased() = runBlocking {
+        val id = anAgentReplyMidDecode()
+
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+        awaitGeneration()
+
+        assertCutReplyRecorded(id)
+    }
+
+    @Test
+    fun aLoadInTheMiddleOfAnAgentReplyIsRecordedAsTheModelReleased() = runBlocking {
+        val id = anAgentReplyMidDecode()
+
+        withTimeout(5_000) { loadOtherModel() }
+        awaitGeneration()
+
+        assertCutReplyRecorded(id)
+    }
+
+    /** A's turn hanging in a tool and B's message waiting for it. Answers A's view model and B's id. */
+    private suspend fun CoroutineScope.aSendWaitingBehindATool(): Pair<ChatViewModel, String> {
+        val viewModelA = aTurnHangingInATool()
+        val b = chatRepository.createConversation(modelId = null)
+        newViewModel(b).send("hi")
+        awaitWaiting(b)
+        return viewModelA to b
+    }
+
+    @Test
+    fun loadingAnotherModelMarksTheWaitingSendsNotSent() = runBlocking {
+        val (_, b) = aSendWaitingBehindATool()
+
+        withTimeout(5_000) { loadOtherModel() }
+        awaitGeneration()
+
+        assertEquals(listOf(SendState.NotSent.name), chatDao.observeMessages(b).first().map { it.sendState })
+    }
+
+    /** The queued turn is running and its message still waits: the release must not leave it saying so. */
+    @Test
+    fun aQueuedSendCutBeforeItWentOutIsNotSent() = runBlocking {
+        val (viewModelA, b) = aSendWaitingBehindATool()
+        val goingOut = CompletableDeferred<Unit>()
+        chatDao.beforeSendState = {
+            if (it == null) {
+                goingOut.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        viewModelA.stop()
+        withTimeout(5_000) { goingOut.await() }
+
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+        awaitGeneration()
+
+        val stored = chatDao.observeMessages(b).first()
+        assertEquals(listOf("user"), stored.map { it.role })
+        assertEquals(SendState.NotSent.name, stored.single().sendState)
+    }
+
+    @Test
+    fun aQueuedSendCutAfterItWentOutStaysSent() = runBlocking {
+        val (viewModelA, b) = aSendWaitingBehindATool()
+        holdTheNextReply()
+        viewModelA.stop()
+        awaitStreamingReply(b)
+
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+        awaitGeneration()
+
+        val stored = chatDao.observeMessages(b).first()
+        assertNull(stored.first().sendState)
+        assertEquals(StopReason.ModelReleased.name, stored.last().stopReason)
+    }
+
+    /** The waiting message an unload left not sent, tapped while there is still no model. */
+    @Test
+    fun resendingASendCutByAnUnloadAsksForThePickerAndKeepsTheMessage() = runBlocking {
+        val (_, b) = aSendWaitingBehindATool()
+        withTimeout(5_000) { inferenceQueue.unloadModel() }
+        awaitGeneration()
+        val viewModel = newViewModel(b)
+        val stored = chatDao.observeMessages(b).first()
+        val notSent = viewModel.messages.first().single()
+        assertEquals(SendState.NotSent, notSent.sendState)
+
+        viewModel.resend(notSent)
+
+        assertTrue(viewModel.pickerRequested())
+        awaitGeneration()
+        assertEquals(stored, chatDao.observeMessages(b).first())
+        assertNull(viewModel.error.value)
+    }
+
+    /** A turn the user's own unload cut is not a failure: no banner offers to try it again, with tools or without. */
+    @Test
+    fun aTurnCutByAnUnloadShowsNoFailureBanner() = runBlocking {
+        for (tools in listOf(false, true)) {
+            agentRuntime = AgentRuntime(ToolRegistry(listOf(Noter())))
+            if (tools) loadImportedModel(MODEL_ID) else loadFakeModel(supportsTools = true)
+            holdTheNextReply()
+            val id = chatRepository.createConversation(modelId = null)
+            if (!tools) chatRepository.setToolsEnabled(id, false)
+            val viewModel = newViewModel(id)
+            viewModel.send("go")
+            awaitStreamingReply(id)
+            assertEquals(tools, engine.requests.last().tools.isNotEmpty())
+
+            withTimeout(5_000) { inferenceQueue.unloadModel() }
+            awaitGeneration()
+
+            assertNull("tools: $tools", viewModel.error.value)
+            assertEquals(ReplyEnding.ModelReleased, viewModel.messages.first().last().ending)
+        }
+    }
+
+    /** A chat with one finished reply, on a loaded model, and a second model imported. */
+    private suspend fun CoroutineScope.aReplyToRedo(): Pair<ChatViewModel, String> {
+        loadFakeModel()
+        importModel(id = "other", fileName = "other.gguf")
+        val id = chatRepository.createConversation(modelId = null)
+        val viewModel = newViewModel(id)
+        viewModel.send("hi")
+        awaitGeneration()
+        return viewModel to id
+    }
+
+    private suspend fun assertRedoneOnNoOtherModel(conversationId: String) {
+        assertEquals(1, engine.requests.size)
+        val stored = chatDao.observeMessages(conversationId).first()
+        assertEquals(listOf("user", "assistant"), stored.map { it.role })
+        assertEquals(StopReason.ModelReleased.name, stored.last().stopReason)
+    }
+
+    @Test
+    fun aLoadRightAfterRegenerateDoesNotTieTheRedoToTheNewModel() = runBlocking {
+        val (viewModel, id) = aReplyToRedo()
+
+        viewModel.regenerate()
+        loadImportedModel("other")
+        awaitGeneration()
+
+        assertRedoneOnNoOtherModel(id)
+    }
+
+    @Test
+    fun anUnloadRightAfterRegenerateIsRecordedAsTheModelReleased() = runBlocking {
+        val (viewModel, id) = aReplyToRedo()
+
+        viewModel.regenerate()
+        inferenceQueue.unloadModel()
+        awaitGeneration()
+
+        assertRedoneOnNoOtherModel(id)
+    }
+
     /**
      * The chat left and reopened while a tool runs is a new instance, and the queue reads idle. It
      * still offers Stop, its Stop ends the turn the first one started, and a send there is refused until then.
@@ -3967,8 +4306,17 @@ class ChatViewModelTest {
             }
         }
 
+        /** Run ahead of each [updateSendState], for a test that holds the write back. */
+        var beforeSendState: suspend (String?) -> Unit = {}
+
         override suspend fun updateSendState(id: String, sendState: String?) {
+            beforeSendState(sendState)
             messages.values.forEach { list -> list.replaceAll { if (it.id == id) it.copy(sendState = sendState) else it } }
+            messagesFlow.value = messages.mapValues { it.value.toList() }
+        }
+
+        override suspend fun replaceMessageSendState(id: String, from: String, to: String) {
+            messages.values.forEach { list -> list.replaceAll { if (it.id == id && it.sendState == from) it.copy(sendState = to) else it } }
             messagesFlow.value = messages.mapValues { it.value.toList() }
         }
 

@@ -247,6 +247,10 @@ fun MessageBubble(
                                     text = stringResource(R.string.chat_reply_stopped),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                ReplyEnding.ModelReleased -> EndingChip(
+                                    text = stringResource(R.string.chat_reply_stopped_model),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

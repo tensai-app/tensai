@@ -29,9 +29,10 @@ class ChatTurns {
     /**
      * One running turn: the [job] to cancel to end it, tool execution included, the [stopSignal] its
      * generations carry, marked first so what it cuts is recorded as stopped, and the ids of the calls it
-     * made ([callIds]), so leaving the chat answers this turn's cards and no other.
+     * made ([callIds]), so leaving the chat answers this turn's cards and no other. [model] is the one it
+     * started on: it generates on no other.
      */
-    class Turn(val job: Job, val stopSignal: GenerationStopSignal = GenerationStopSignal()) {
+    class Turn(val job: Job, val stopSignal: GenerationStopSignal = GenerationStopSignal(), val model: LoadedModelInfo? = null) {
         @Volatile
         var callIds: Set<String> = emptySet()
     }
@@ -170,8 +171,23 @@ class ChatTurns {
         return drained
     }
 
-    private fun stop(turn: Turn) {
-        turn.stopSignal.markRequested()
+    /**
+     * The resident model is about to be released, see [InferenceQueue.endOpenTurns]: ends every running turn
+     * as [stopAll] does, recorded as stopped for that reason, and hands [unsent] the waiting sends, which were
+     * written for that model. Answers the jobs still winding down.
+     */
+    fun endForModelRelease(unsent: (Collection<PendingSend>) -> Unit): List<Job> {
+        val drained = _pending.getAndUpdate { emptyMap() }.values
+        val turns = _running.value.values
+        turns.forEach { stop(it, modelReleased = true) }
+        if (drained.isNotEmpty()) unsent(drained)
+        return turns.map { it.job }.filterNot { it.isCompleted }
+    }
+
+    private fun stop(turn: Turn, modelReleased: Boolean) {
+        turn.stopSignal.markRequested(modelReleased)
         turn.job.cancel()
     }
+
+    private fun stop(turn: Turn) = stop(turn, modelReleased = false)
 }

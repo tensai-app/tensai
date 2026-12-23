@@ -295,6 +295,7 @@
     <!-- Chat > per-reply chips. Mutually exclusive: see ChatMessageUi.ending. -->
     <string name="chat_reply_failed">generation failed</string>
     <string name="chat_reply_stopped">stopped</string>
+    <string name="chat_reply_stopped_model">stopped: model unloaded or changed</string>
 
     <!-- Chat > a message sent while another chat answers (TEN-224). See SendState. -->
     <string name="chat_message_pending">Waiting to send</string>
@@ -687,6 +688,7 @@
     <string name="notification_ready_text">Ready · tap to open</string>
     <string name="notification_action_unload">Unload</string>
     <string name="notification_generating_title">%1$s is thinking…</string>
+    <string name="notification_turn_title">%1$s is working on a reply</string>
     <string name="notification_action_stop">Stop</string>
     <string name="notification_idle_title">Idle</string>
 

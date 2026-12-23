@@ -148,6 +148,9 @@ enum class ReplyEnding {
 
     /** [StopReason.Cancelled] — the user tapped stop (TEN-39). See [ChatViewModel.stop]. */
     Stopped,
+
+    /** [StopReason.ModelReleased]: a load or an unload stopped the turn. */
+    ModelReleased,
 }
 
 /**
@@ -257,6 +260,7 @@ internal fun MessageEntity.toUi(): ChatMessageUi? {
         ending = when (stopReason) {
             StopReason.Failed.name -> ReplyEnding.Failed
             StopReason.Cancelled.name -> ReplyEnding.Stopped
+            StopReason.ModelReleased.name -> ReplyEnding.ModelReleased
             else -> ReplyEnding.Normal
         },
         sendState = SendState.entries.firstOrNull { it.name == sendState },
@@ -330,7 +334,7 @@ internal fun hasPersistableContent(content: String, thinking: String?): Boolean 
  * an exhausted context through [ChatError.ContextWindowFull], neither of which has a stop to show.
  * The empty row never reaches a prompt, see [ChatRepository.toEngineMessages].
  */
-internal fun keepsEmptyTurn(stopReason: StopReason?): Boolean = stopReason == StopReason.Cancelled
+internal fun keepsEmptyTurn(stopReason: StopReason?): Boolean = stopReason == StopReason.Cancelled || stopReason == StopReason.ModelReleased
 
 /**
  * What an agent turn ends on when the model, after its tool calls, wrote no answer at all (TEN-172).
@@ -829,7 +833,9 @@ class ChatViewModel(
         val waits = chatTurns.running.value.isNotEmpty() || chatTurns.pending.value.isNotEmpty()
         // A message that waits only needs a model resident: the one generating now, which it is written for.
         val state = inferenceQueue.state.value
-        val waitsFor = if (waits) state.residentModel else null
+        // Read now: the turn is tied to the model this message is sent on, not to what is loaded by the time it runs.
+        val model = state.residentModel
+        val waitsFor = if (waits) model else null
         if (if (waits) waitsFor == null else state !is QueueState.ModelReady) {
             requestModelPicker(state)
             return
@@ -844,7 +850,7 @@ class ChatViewModel(
                 queue(conversationId, trimmed, replacing, waitsFor)
                 return@launch
             }
-            asTurn(conversationId) { turn ->
+            asTurn(conversationId, model) { turn ->
                 chatRepository.appendUserMessage(conversationId, trimmed)
                 replacing?.let { chatRepository.deleteMessage(it) }
                 generateReply(conversationId, turn)
@@ -855,7 +861,7 @@ class ChatViewModel(
     /** Stores [text] as [conversationId]'s waiting message and queues it in [ChatTurns] for [model], see [send]. */
     private suspend fun queue(conversationId: String, text: String, replacing: String?, model: LoadedModelInfo) {
         val messageId = chatRepository.appendUserMessage(conversationId, text, SendState.Pending)
-        val send = ChatTurns.PendingSend(messageId, text, model) { startQueued(conversationId, messageId) }
+        val send = ChatTurns.PendingSend(messageId, text, model) { startQueued(conversationId, messageId, model) }
         // Another screen on this conversation queued one first: one message waits per conversation.
         if (!chatTurns.queue(conversationId, send)) {
             chatRepository.deleteMessage(messageId)
@@ -871,11 +877,12 @@ class ChatViewModel(
      * The turn is registered before this returns, so the dispatcher sees it running before it looks again. The
      * message goes out (its [SendState] cleared) only if it is still there: its conversation may be gone.
      * Not [generationJob]: this runs on the dispatcher's thread, and [ChatTurns.running] already refuses a second send.
+     * A turn cut before the message went out leaves it [SendState.NotSent]: it no longer waits anywhere.
      */
-    private fun startQueued(conversationId: String, messageId: String) {
+    private fun startQueued(conversationId: String, messageId: String, model: LoadedModelInfo) {
         _error.value = null
         warmUpJob?.cancel()
-        launchTurn(conversationId) { turn ->
+        launchTurn(conversationId, model, onCut = { runCatching { chatRepository.markStillWaitingNotSent(messageId) } }) { turn ->
             if (chatRepository.observeMessages(conversationId).first().none { it.id == messageId }) return@launchTurn
             chatRepository.setSendState(messageId, null)
             generateReply(conversationId, turn)
@@ -938,11 +945,15 @@ class ChatViewModel(
      * dropped once [block] is over, its own `finally` included: a turn that was cut still has rows to
      * write, and a send let through before them would land in the middle.
      */
-    private suspend fun asTurn(conversationId: String, block: suspend (ChatTurns.Turn) -> Unit) {
-        val turn = ChatTurns.Turn(currentCoroutineContext().job)
+    private suspend fun asTurn(
+        conversationId: String,
+        model: LoadedModelInfo?,
+        block: suspend (ChatTurns.Turn) -> Unit,
+    ) {
+        val turn = ChatTurns.Turn(currentCoroutineContext().job, model = model)
         chatTurns.start(conversationId, turn)
         try {
-            block(turn)
+            recordingModelRelease(conversationId, turn, block)
         } finally {
             chatTurns.finish(conversationId, turn)
         }
@@ -951,15 +962,44 @@ class ChatViewModel(
     /**
      * [asTurn] for a turn started from outside a coroutine ([startQueued]): the turn is in [ChatTurns] when this
      * returns, not once the coroutine first runs. Dropped when the job completes, which a job cancelled before it
-     * ran does too.
+     * ran does too. [onCut] then runs, after a cancellation or a failure, the block run or not.
      */
-    private fun launchTurn(conversationId: String, block: suspend (ChatTurns.Turn) -> Unit) {
+    private fun launchTurn(
+        conversationId: String,
+        model: LoadedModelInfo,
+        onCut: suspend () -> Unit,
+        block: suspend (ChatTurns.Turn) -> Unit,
+    ) {
         lateinit var turn: ChatTurns.Turn
-        val job = scope.launch(start = CoroutineStart.LAZY) { block(turn) }
-        turn = ChatTurns.Turn(job)
+        val job = scope.launch(start = CoroutineStart.LAZY) { recordingModelRelease(conversationId, turn, block) }
+        turn = ChatTurns.Turn(job, model = model)
         chatTurns.start(conversationId, turn)
-        job.invokeOnCompletion { chatTurns.finish(conversationId, turn) }
+        job.invokeOnCompletion { cause ->
+            chatTurns.finish(conversationId, turn)
+            if (cause != null) scope.launch { onCut() }
+        }
         job.start()
+    }
+
+    /**
+     * Runs [block] and, when a load or an unload cut it, leaves the chat saying so. A reply cut while
+     * streaming carries the reason on its own row; one cut before its first reply, during a tool or on a card
+     * has none, so an empty one is added for it. None for a message that never went out, its own row says so.
+     */
+    private suspend fun recordingModelRelease(conversationId: String, turn: ChatTurns.Turn, block: suspend (ChatTurns.Turn) -> Unit) {
+        try {
+            block(turn)
+        } finally {
+            if (turn.stopSignal.modelReleased) {
+                withContext(NonCancellable) {
+                    val last = chatRepository.observeMessages(conversationId).first().lastOrNull()
+                    if (last != null && last.sendState == null && (last.role != "assistant" || !last.toolCallsJson.isNullOrBlank())) {
+                        val id = chatRepository.startAssistantMessage(conversationId)
+                        chatRepository.updateAssistantMessage(id, "", stopReason = StopReason.ModelReleased)
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -998,7 +1038,7 @@ class ChatViewModel(
         _error.value = null
         warmUpJob?.cancel()
         generationJob = scope.launch {
-            asTurn(conversationId) { turn ->
+            asTurn(conversationId, state.info) { turn ->
                 // Here rather than on [watchFailure]'s word: a tap may land before it has read the history.
                 if (failure != null && !stillLast(failure)) return@asTurn
                 // The new reply may end on the token count the saved state has: that save must not pass as unchanged.
@@ -1291,7 +1331,7 @@ class ChatViewModel(
         }
         val assistantId = chatRepository.startAssistantMessage(conversationId)
         val request = decodeRequestFor(conversation, history, agent = false)
-        val finished = streamInto(assistantId, request, turn.stopSignal, ownedGenerator(conversationId, turn.stopSignal))
+        val finished = streamInto(assistantId, request, turn.stopSignal, ownedGenerator(conversationId, turn))
         if (model != null && finished != null && worthWarmingUp(finished)) {
             warmUpAfterReply(conversationId, model)
         }
@@ -1689,11 +1729,11 @@ class ChatViewModel(
      * the previous owner's state in the cache, so the report is taken back: a save lost is the cost, a session
      * overwritten with another conversation's state is what it avoids.
      */
-    private fun ownedGenerator(conversationId: String, stopSignal: GenerationStopSignal): ReplyGenerator {
+    private fun ownedGenerator(conversationId: String, turn: ChatTurns.Turn): ReplyGenerator {
         var started = false
         var decoded = false
         return ReplyGenerator { request ->
-            inferenceQueue.generate(request, stopSignal) {
+            inferenceQueue.generate(request, turn.stopSignal, expectedModel = turn.model) {
                 started = true
                 reportActiveSession(conversationId)
             }
@@ -1804,7 +1844,7 @@ class ChatViewModel(
             // reading it.
             val stopReason = when {
                 failed -> StopReason.Failed
-                stopSignal.wasRequested && stats == null -> StopReason.Cancelled
+                stopSignal.wasRequested && stats == null -> stopSignal.stopReason
                 else -> stats?.stopReason
             }
             withContext(NonCancellable) {
@@ -1929,7 +1969,7 @@ class ChatViewModel(
 
         _generatingHere.value = true
         try {
-            agentRuntime.run(request, ownedGenerator(conversationId, stopSignal), system).collect { event ->
+            agentRuntime.run(request, ownedGenerator(conversationId, turn), system).collect { event ->
                 when (event) {
                     is AgentEvent.TurnStarted -> toolNames = event.toolNames
                     is AgentEvent.ReplyStarted -> {
@@ -2047,7 +2087,7 @@ class ChatViewModel(
                     if (wrotePlaceholders) chatRepository.setToolCalls(id, emptyList())
                     val stopReason = when {
                         failed -> StopReason.Failed
-                        stopSignal.wasRequested -> StopReason.Cancelled
+                        stopSignal.wasRequested -> stopSignal.stopReason
                         else -> null
                     }
                     // A call the cut reply was writing as text is not kept either (TEN-221), nor the start of one it never finished.
