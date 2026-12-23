@@ -16,12 +16,16 @@ import java.time.format.ResolverStyle
  */
 object UnitConversion {
 
-    private class Unit(val family: String, val factor: Double)
+    /** [name] is the last alias, the plural in words. */
+    private class Unit(val family: String, val factor: Double, val name: String)
 
     private val units = HashMap<String, Unit>()
 
     private fun family(name: String, vararg entries: Pair<String, Double>) {
-        entries.forEach { (names, factor) -> names.split(',').forEach { units[it] = Unit(name, factor) } }
+        entries.forEach { (names, factor) ->
+            val aliases = names.split(',')
+            aliases.forEach { units[it] = Unit(name, factor, aliases.last()) }
+        }
     }
 
     init {
@@ -56,7 +60,13 @@ object UnitConversion {
             "bit,bits" to 0.125, "b,byte,bytes" to 1.0,
             "kb,kilobyte,kilobytes" to 1e3, "mb,megabyte,megabytes" to 1e6,
             "gb,gigabyte,gigabytes" to 1e9, "tb,terabyte,terabytes" to 1e12,
-            "kib" to 1024.0, "mib" to 1024.0 * 1024, "gib" to 1024.0 * 1024 * 1024, "tib" to 1024.0 * 1024 * 1024 * 1024,
+            "kib,kibibyte,kibibytes" to 1024.0, "mib,mebibyte,mebibytes" to 1024.0 * 1024,
+            "gib,gibibyte,gibibytes" to 1024.0 * 1024 * 1024, "tib,tebibyte,tebibytes" to 1024.0 * 1024 * 1024 * 1024,
+            "kbit,kbits,kilobit,kilobits" to 125.0, "mbit,mbits,megabit,megabits" to 125e3,
+            "gbit,gbits,gigabit,gigabits" to 125e6, "tbit,tbits,terabit,terabits" to 125e9,
+            "kibit,kibits,kibibit,kibibits" to 128.0, "mibit,mibits,mebibit,mebibits" to 128.0 * 1024,
+            "gibit,gibits,gibibit,gibibits" to 128.0 * 1024 * 1024,
+            "tibit,tibits,tebibit,tebibits" to 128.0 * 1024 * 1024 * 1024,
         )
         family(
             "time",
@@ -72,11 +82,27 @@ object UnitConversion {
         "k" to "k", "kelvin" to "k",
     )
 
-    private const val SUPPORTED =
-        "Supported (case-insensitive): length, mass, temperature (c, f, k), volume, speed, data (mb = megabytes, never megabits; kb = 1000 B, kib = 1024 B), " +
-            "time up to weeks. pt, qt, gal, cup and floz are US units"
+    /** The bit symbols that only their case tells from the byte units: all lowercase (`mb`) stays bytes. */
+    private val bitSymbols = mapOf(
+        "Kb" to "kbit", "Mb" to "mbit", "Gb" to "gbit", "Tb" to "tbit",
+        "Kib" to "kibit", "Mib" to "mibit", "Gib" to "gibit", "Tib" to "tibit",
+    )
 
-    private fun key(unit: String) = unit.trim().lowercase()
+    private const val SUPPORTED =
+        "Supported (case-insensitive, except Kb, Mb, Gb, Tb = bits): length, mass, temperature (c, f, k), volume, speed, " +
+            "data (MB, mb = megabytes; Mbit = megabits; kb = 1000 B, kib = 1024 B), time up to weeks. " +
+            "Data rates (Mbps, MB/s) are not supported. pt, qt, gal, cup and floz are US units"
+
+    private fun key(unit: String) = unit.trim().let { bitSymbols[it] ?: it.lowercase() }
+
+    /** How a result names [unit]: data units in words, so that bits and bytes cannot pass for each other. */
+    fun label(unit: String, amount: String): String {
+        val known = units[key(unit)]?.takeIf { it.family == "data" } ?: return unit
+        val singular = known.name.removeSuffix("s")
+        val name = if (amount == "1") singular else known.name
+        val inWords = unit.trim().lowercase().let { it == known.name || it == singular }
+        return if (inWords) name else "$name ($unit)"
+    }
 
     /** @throws MathException on an unknown unit or two units of different families. */
     fun convert(value: Double, from: String, to: String): Double {

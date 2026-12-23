@@ -29,7 +29,9 @@ class ConvertTool : Tool {
                 ?: throw MathException("value must be a number")
             val result = UnitConversion.convert(value, from, to)
             if (result.isNaN() || result.isInfinite()) throw MathException("result is too large")
-            ToolResult.ok("${MathExpression.format(value)} $from = ${MathExpression.format(result)} $to")
+            val given = MathExpression.format(value)
+            val found = MathExpression.format(result)
+            ToolResult.ok("$given ${UnitConversion.label(from, given)} = $found ${UnitConversion.label(to, found)}")
         } catch (e: MathException) {
             ToolResult.error(e.message ?: "invalid input")
         }

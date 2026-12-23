@@ -40,6 +40,35 @@ class ConvertToolTest {
     }
 
     @Test
+    fun bitsAreNotBytes() {
+        assertEquals(12.5, unit(100.0, "Mb", "MB"), 1e-9)
+        assertEquals(125.0, unit(1.0, "Gb", "MB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Mbit", "MB"), 1e-9)
+        assertEquals(800.0, unit(100.0, "MB", "Mb"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Kb", "kB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Tb", "TB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "MEGABITS", "megabytes"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Mib", "MiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Kib", "KiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Gib", "GiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Tib", "TiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "kibit", "KiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "gibit", "GiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "tibit", "TiB"), 1e-9)
+        assertEquals(1.0, unit(8.0, "Mbits", "MB"), 1e-9)
+        assertEquals(0.1, unit(100.0, "mb", "gb"), 1e-9)
+        assertEquals(0.1, unit(100.0, "megabytes", "gb"), 1e-9)
+    }
+
+    @Test
+    fun aDataResultNamesItsUnits() {
+        assertEquals("100 megabits (Mb) = 12.5 megabytes (MB)", run("""{"value":100,"from":"Mb","to":"MB"}""").text)
+        assertEquals("100 megabytes (mb) = 0.1 gigabytes (gb)", run("""{"value":100,"from":"mb","to":"gb"}""").text)
+        assertEquals("8 megabits = 1 megabyte (MB)", run("""{"value":8,"from":"megabits","to":"MB"}""").text)
+        assertEquals("1 byte = 8 bits", run("""{"value":1,"from":"bytes","to":"bit"}""").text)
+    }
+
+    @Test
     fun temperatureHasAnOffset() {
         assertEquals(212.0, unit(100.0, "C", "F"), 1e-9)
         assertEquals(37.0, unit(98.6, "F", "C"), 1e-9)
