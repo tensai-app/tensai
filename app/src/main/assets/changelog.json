@@ -2,6 +2,68 @@
   "_comment": "Release notes shown in Settings > Version (TEN-193). Add the new release here at each tag, the same text as the GitHub release (see docs/ci.md, Release signée sur tag). Order does not matter, the app sorts by version.",
   "releases": [
     {
+      "version": "0.3.7-rc1",
+      "title": "Messages, better web answers, LFM3",
+      "date": "2026-12-24",
+      "intro": "tensai can now read your notifications and SMS and prepare a reply, if you allow it. The recommended model is now LFM3 1.7B, which answers web questions better and faster than the previous one.",
+      "groups": [
+        {
+          "label": "New",
+          "items": [
+            "Notifications and messages, a new group of tools, off by default: tensai can read recent notifications and SMS, and reply to a notification. A reply always shows you the exact text and asks first",
+            "A message sent while another chat is answering now waits its turn and goes out by itself",
+            "tensai can tell you when a new version is out and offer to install it. It asks once, and Settings > About changes the answer",
+            "Settings > This device > Benchmark measures the loaded model on your phone and gives a report you can copy"
+          ]
+        },
+        {
+          "label": "Models",
+          "items": [
+            "LFM3 1.7B is now the recommended model: on our web test it got 21 answers right out of 30, against 10 for Qwen3 1.7B, in about 60 seconds instead of 97. Qwen3 1.7B is still in Discover",
+            "Small models compressed to Q2_K now carry a low quality warning"
+          ]
+        },
+        {
+          "label": "Faster",
+          "items": [
+            "A first message sent while the model is still getting ready no longer starts that work again from zero"
+          ]
+        },
+        {
+          "label": "Web and tools",
+          "items": [
+            "A web search now gives the model a list of pages to read, and reading a page goes to the part that matters",
+            "A long search is no longer cut at 5 tool calls: the limit is now the room left in the chat, up to 20",
+            "100 Mb is now converted as megabits, not megabytes",
+            "A tool call written as text no longer shows in the reply"
+          ]
+        },
+        {
+          "label": "Privacy",
+          "items": [
+            "Settings > Storage lets you choose whether your chats go into the Android backup. It is off by default; before this version Android could include them. A transfer to a new phone always takes them",
+            "Tapping a link shows its full address before opening it",
+            "After reading your clipboard, past chats, calendar, contacts, SMS or notifications, tensai asks before using the network or acting on the phone"
+          ]
+        },
+        {
+          "label": "Fixed",
+          "items": [
+            "Regenerate, Resend and Try again offer to load a model when none is loaded, instead of doing nothing",
+            "Changing or unloading the model stops the reply in progress cleanly and keeps its text",
+            "A reply stopped by the length limit always says so",
+            "A download that resumes after a cut no longer risks losing what was already there"
+          ]
+        },
+        {
+          "label": "Good to know",
+          "items": [
+            "Each existing chat takes longer on its first message after the update, once"
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.3.6",
       "title": "Faster replies, fewer stray tools",
       "date": "2026-11-05",
