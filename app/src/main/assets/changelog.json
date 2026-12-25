@@ -2,9 +2,9 @@
   "_comment": "Release notes shown in Settings > Version (TEN-193). Add the new release here at each tag, the same text as the GitHub release (see docs/ci.md, Release signée sur tag). Order does not matter, the app sorts by version.",
   "releases": [
     {
-      "version": "0.3.7-rc1",
+      "version": "0.3.7",
       "title": "Messages, better web answers, LFM3",
-      "date": "2026-12-24",
+      "date": "2026-12-25",
       "intro": "tensai can now read your notifications and SMS and prepare a reply, if you allow it. The recommended model is now LFM3 1.7B, which answers web questions better and faster than the previous one.",
       "groups": [
         {
