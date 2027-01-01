@@ -881,6 +881,15 @@ class AgentBenchTest {
     }
 
     @Test
+    fun numberAnswerDoesNotPassWhenTheReplyExplicitlyRejectsIt() {
+        val check = AnswerCheck.Number(5.0)
+
+        assertTrue(check.matches("Half of 10 is 5."))
+        assertFalse(check.matches("5 nahi, correct answer 6 hai."))
+        assertFalse(check.matches("The answer is not 5; it is 6."))
+    }
+
+    @Test
     fun aNumberRoundedToItsOwnDecimalsHoldsTheExactValueATruncatedOneDoesNot() {
         val quotient = AnswerCheck.Number(98765.0 / 123)
 
@@ -904,6 +913,15 @@ class AgentBenchTest {
         assertTrue(AnswerCheck.Text("Tokyo").matches("The capital of Japan is Tokyo."))
         assertFalse("a word, not part of one", AnswerCheck.Text("Tokyo").matches("Tokyoite"))
         assertEquals("tokyo", AnswerCheck.Text("Tokyo").shown)
+    }
+
+    @Test
+    fun textAnswerDoesNotPassWhenTheReplyExplicitlyRejectsIt() {
+        val check = AnswerCheck.Text("Tokyo")
+
+        assertTrue(check.matches("The capital of Japan is Tokyo."))
+        assertFalse(check.matches("Tokyo nahi, capital Osaka hai."))
+        assertFalse(check.matches("The answer is not Tokyo; it is Osaka."))
     }
 
     @Test
